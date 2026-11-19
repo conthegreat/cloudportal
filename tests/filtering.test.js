@@ -15,9 +15,13 @@ import { classifyGcpIncident, classifyGcpPersonalizedEvent } from '../scripts/pr
 import { buildComponentIndex } from '../scripts/providers/statuspage.js';
 import { classifyCiscoAdvisory, retainCiscoAdvisories, selectCiscoAdvisories } from '../scripts/advisories/cisco-psirt.js';
 import { classifyCheckpointAdvisory, retainCheckpointAdvisories } from '../scripts/advisories/checkpoint.js';
+import { bundleCitrixAdvisories, classifyCitrixAdvisory, isNetScalerAdcOrGateway, retainCitrixAdvisories, retrieveCitrixAdvisories } from '../scripts/advisories/citrix.js';
+import { classifyF5Advisory, isBigIpLoadBalancer, retainF5Advisories } from '../scripts/advisories/f5.js';
 import { collectStatus } from '../scripts/collect.js';
 import { classifyGovWifiEvent } from '../scripts/providers/govwifi.js';
 import { classifyOracleHealthReport, classifyOracleRssItem } from '../scripts/providers/oracle.js';
+import { restorePublishedProviders } from '../scripts/lib/published-provider.js';
+import { classifyNasstarPage, parseNasstarTimestamp, retrieve as retrieveNasstar } from '../scripts/providers/nasstar.js';
 import { classifySynturaItem } from '../scripts/providers/syntura.js';
 
 const config = JSON.parse(fs.readFileSync(new URL('../config/providers.json', import.meta.url)));
@@ -168,7 +172,9 @@ test('Cisco advisories stay for seven days and a failed read does not drop them'
   const expired = { id: 'old', title: 'Expired', publishedAt: '2026-10-05T12:00:00.000Z', cves: ['CVE-2026-10003'] };
   const incoming = { id: 'new', title: 'Published today', publishedAt: '2026-10-13T08:00:00.000Z', cves: ['CVE-2026-10004'] };
   const checkpoint = { id: 'checkpoint:1', source: 'checkpoint', title: 'CVE-2026-1', publishedAt: '2026-10-12T09:00:00.000Z', cves: ['CVE-2026-1'] };
-  const kept = retainCiscoAdvisories([incoming], [recent, weekOld, expired, checkpoint], { now, retentionDays: 7 });
+  const citrix = { id: 'citrix:CVE-2026-2', source: 'citrix', title: 'CVE-2026-2', publishedAt: '2026-10-12T09:00:00.000Z', cves: ['CVE-2026-2'] };
+  const f5 = { id: 'f5:CVE-2026-3', source: 'f5', title: 'CVE-2026-3', publishedAt: '2026-10-12T09:00:00.000Z', cves: ['CVE-2026-3'] };
+  const kept = retainCiscoAdvisories([incoming], [recent, weekOld, expired, checkpoint, citrix, f5], { now, retentionDays: 7 });
   assert.deepEqual(kept.map((item) => item.id), ['new', 'recent', 'week']);
   const afterFailure = retainCiscoAdvisories([], kept, { now, retentionDays: 7 });
   assert.deepEqual(afterFailure.map((item) => item.id), ['new', 'recent', 'week']);
@@ -663,4 +669,631 @@ test('the collection job reads Check Point JSON and drops advisories outside 30 
   assert.equal(status.checkpointFeed.rawCount, 2);
   assert.equal(status.checkpointFeed.shownCount, 1);
   assert.equal(status.events.length, 0);
+});
+
+function nvdEntry({ id, published, description, severity, severityV40, url, tags, extraRefs, cpes }) {
+  const metrics = {};
+  if (severityV40) metrics.cvssMetricV40 = [{ type: 'Primary', cvssData: { baseSeverity: severityV40 } }];
+  if (severity) metrics.cvssMetricV31 = [{ type: 'Secondary', cvssData: { baseSeverity: severity } }, { type: 'Primary', cvssData: { baseSeverity: severity } }];
+  const references = [];
+  if (url) references.push({ url, tags: tags || ['Vendor Advisory'] });
+  for (const ref of extraRefs || []) references.push(ref);
+  return {
+    cve: {
+      id,
+      published,
+      descriptions: [
+        { lang: 'es', value: 'otro producto' },
+        { lang: 'en', value: description }
+      ],
+      metrics,
+      references,
+      configurations: cpes ? [{ nodes: [{ cpeMatch: cpes.map((criteria) => ({ criteria })) }] }] : []
+    }
+  };
+}
+
+test('NetScaler advisories keep ADC and Gateway CVEs and drop other Citrix products', () => {
+  const now = new Date('2026-10-15T12:00:00.000Z');
+  const adc = classifyCitrixAdvisory(nvdEntry({
+    id: 'CVE-2026-88771',
+    published: '2026-09-27T17:16:56.000',
+    description: 'Citrix NetScaler ADC and Citrix NetScaler Gateway allow remote code execution.',
+    severity: 'HIGH',
+    severityV40: 'CRITICAL',
+    url: 'javascript:alert(1)',
+    extraRefs: [
+      { url: 'https://support.citrix.com/article/CTX697096', tags: ['Vendor Advisory'] },
+      { url: 'https://example.test/not-advisory', tags: ['Third Party Advisory'] }
+    ]
+  }));
+  assert.equal(adc.source, 'citrix');
+  assert.equal(adc.id, 'citrix:CVE-2026-88771');
+  assert.equal(adc.title, 'CVE-2026-88771');
+  assert.equal(adc.publishedAt, '2026-09-27T17:16:56.000Z');
+  assert.equal(adc.severity, 'critical');
+  assert.equal(adc.url, 'https://support.citrix.com/article/CTX697096');
+  assert.equal(adc.summary.includes('NetScaler ADC'), true);
+  const gateway = classifyCitrixAdvisory(nvdEntry({
+    id: 'CVE-2026-120868',
+    published: '2026-10-10T12:16:00.000Z',
+    description: 'Citrix NetScaler Gateway is vulnerable.',
+    cpes: ['cpe:2.3:a:citrix:netscaler_gateway:14.1:*:*:*:*:*:*:*']
+  }));
+  assert.equal(gateway.url, 'https://nvd.nist.gov/vuln/detail/CVE-2026-120868');
+  const firmware = classifyCitrixAdvisory(nvdEntry({
+    id: 'CVE-2026-200001',
+    published: '2026-10-01T00:00:00.000Z',
+    description: 'A vulnerability.',
+    cpes: ['cpe:2.3:a:citrix:netscaler_application_delivery_controller_firmware:13.1:*:*:*:*:*:*:*']
+  }));
+  assert.equal(firmware.cves[0], 'CVE-2026-200001');
+  assert.equal(classifyCitrixAdvisory(nvdEntry({
+    id: 'CVE-2026-200002',
+    published: '2026-10-01T00:00:00.000Z',
+    description: 'A vulnerability in Citrix NetScaler Console.'
+  })), null);
+  assert.equal(classifyCitrixAdvisory(nvdEntry({
+    id: 'CVE-2026-200003',
+    published: '2026-10-01T00:00:00.000Z',
+    description: 'Citrix XenServer is vulnerable.'
+  })), null);
+  assert.equal(isNetScalerAdcOrGateway({ description: 'Citrix NetScaler ADC and NetScaler Console' }), true);
+  const bundled = bundleCitrixAdvisories([
+    adc,
+    classifyCitrixAdvisory(nvdEntry({
+      id: 'CVE-2026-88772',
+      published: '2026-09-27T18:00:00.000Z',
+      description: 'Citrix NetScaler ADC is vulnerable.',
+      severity: 'HIGH',
+      url: 'https://support.citrix.com/support-home/kbsearch/article?articleNumber=CTX697096'
+    })),
+    classifyCitrixAdvisory(nvdEntry({
+      id: 'CVE-2026-300010',
+      published: '2026-10-02T00:00:00.000Z',
+      description: 'Citrix NetScaler ADC is vulnerable.',
+      severity: 'LOW',
+      url: 'https://support.citrix.com/article/CTX700001'
+    })),
+    gateway
+  ]);
+  const bulletin = bundled.find((item) => item.id === 'citrix:CTX697096');
+  assert.equal(bulletin.title, 'CTX697096');
+  assert.equal(bulletin.severity, 'critical');
+  assert.deepEqual(bulletin.cves, ['CVE-2026-88771', 'CVE-2026-88772']);
+  assert.equal(bulletin.summary, '');
+  assert.equal(bundled.some((item) => item.id === 'citrix:CTX700001'), true);
+  assert.equal(bundled.some((item) => item.id === 'citrix:CVE-2026-120868'), true);
+  const older = { ...adc, id: 'citrix:old', publishedAt: '2026-08-01T00:00:00.000Z' };
+  const kept = retainCitrixAdvisories([gateway], [adc, older], { now, retentionDays: 30 });
+  assert.deepEqual(kept.map((item) => item.id), ['citrix:CVE-2026-120868', 'citrix:CVE-2026-88771']);
+  assert.deepEqual(retainCitrixAdvisories([], kept, { now, retentionDays: 30 }).map((item) => item.id), ['citrix:CVE-2026-120868', 'citrix:CVE-2026-88771']);
+});
+
+test('F5 advisories keep BIG-IP CVEs and drop NGINX-only and F5OS-only items', () => {
+  const moduleHit = classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-94127',
+    published: '2026-09-20T00:00:00.000',
+    description: 'A vulnerability in BIG-IP APM.',
+    severity: 'CRITICAL',
+    url: 'https://my.f5.com/manage/s/article/K000163940'
+  }));
+  assert.equal(moduleHit.source, 'f5');
+  assert.equal(moduleHit.severity, 'critical');
+  assert.equal(moduleHit.url, 'https://my.f5.com/manage/s/article/K000163940');
+  assert.equal(moduleHit.publishedAt, '2026-09-20T00:00:00.000Z');
+  const allModules = classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-300001',
+    published: '2026-10-02T00:00:00.000Z',
+    description: 'BIG-IP (all modules) is affected. NGINX is also named.',
+    cpes: ['cpe:2.3:a:f5:big-ip:17.1:*:*:*:*:*:*:*']
+  }));
+  assert.equal(allModules.id, 'f5:CVE-2026-300001');
+  const thirdPartyOnBigIp = classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-300002',
+    published: '2026-10-02T00:00:00.000Z',
+    description: 'A Java flaw in the BIG-IP Configuration utility.'
+  }));
+  assert.equal(thirdPartyOnBigIp.title, 'CVE-2026-300002');
+  assert.equal(classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-300003',
+    published: '2026-10-02T00:00:00.000Z',
+    description: 'NGINX Plus is vulnerable.'
+  })), null);
+  assert.equal(classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-300004',
+    published: '2026-10-02T00:00:00.000Z',
+    description: 'F5OS is vulnerable.'
+  })), null);
+  assert.equal(classifyF5Advisory(nvdEntry({
+    id: 'CVE-2026-300005',
+    published: '2026-10-02T00:00:00.000Z',
+    description: 'This issue affects NGINX. It does not affect BIG-IP.'
+  })), null);
+  assert.equal(isBigIpLoadBalancer({
+    description: 'A vulnerability.',
+    cpes: 'cpe:2.3:a:f5:big-ip:16.1:*:*:*:*:*:*:*'
+  }), true);
+  const kept = retainF5Advisories([allModules], [moduleHit, { ...moduleHit, id: 'f5:old', publishedAt: '2026-08-01T00:00:00.000Z' }], {
+    now: new Date('2026-10-15T12:00:00.000Z'),
+    retentionDays: 30
+  });
+  assert.deepEqual(kept.map((item) => item.id), ['f5:CVE-2026-300001', 'f5:CVE-2026-94127']);
+});
+
+test('a browser refresh keeps NetScaler and F5 advisories from the snapshot', async () => {
+  const calls = [];
+  const http = {
+    async text(url) {
+      calls.push(url);
+      throw new Error('Cisco was disabled');
+    },
+    async json(url) {
+      calls.push(url);
+      throw new Error('The browser must not request NVD');
+    }
+  };
+  const citrix = {
+    id: 'citrix:CVE-2026-88771',
+    source: 'citrix',
+    title: 'CVE-2026-88771',
+    url: 'https://support.citrix.com/article/CTX697096',
+    cves: ['CVE-2026-88771'],
+    severity: 'critical',
+    publishedAt: '2026-09-27T17:16:56.000Z',
+    summary: 'Citrix NetScaler ADC'
+  };
+  const f5 = {
+    id: 'f5:CVE-2026-94127',
+    source: 'f5',
+    title: 'CVE-2026-94127',
+    url: 'https://my.f5.com/manage/s/article/K000163940',
+    cves: ['CVE-2026-94127'],
+    severity: 'critical',
+    publishedAt: '2026-09-20T00:00:00.000Z',
+    summary: 'BIG-IP APM'
+  };
+  const status = await collectStatus({
+    config: {
+      ...config,
+      providers: {},
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: true, retentionDays: 30, feedUrl: 'https://example.test/nvd' },
+        f5: { enabled: true, retentionDays: 30, feedUrl: 'https://example.test/nvd' }
+      }
+    },
+    previous: {
+      mock: false,
+      advisories: [citrix, f5],
+      citrixFeed: {
+        sourceLabel: 'NetScaler advisories',
+        lastSuccess: '2026-10-15T11:00:00.000Z',
+        stale: false,
+        error: null,
+        hasCache: true,
+        shownCount: 1,
+        retentionDays: 30
+      },
+      f5Feed: {
+        sourceLabel: 'F5 BIG-IP advisories',
+        lastSuccess: '2026-10-15T11:00:00.000Z',
+        stale: false,
+        error: null,
+        hasCache: true,
+        shownCount: 1,
+        retentionDays: 30
+      }
+    },
+    now: new Date('2026-10-15T12:00:00.000Z'),
+    http,
+    readCitrix: false,
+    readF5: false,
+    log: () => {}
+  });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(status.advisories.map((item) => item.id), ['citrix:CVE-2026-88771', 'f5:CVE-2026-94127']);
+  assert.equal(status.citrixFeed.stale, false);
+  assert.equal(status.citrixFeed.lastSuccess, '2026-10-15T11:00:00.000Z');
+  assert.equal(status.f5Feed.stale, false);
+});
+
+test('the collection job reads NVD for NetScaler and F5 and drops items outside the product and the 30 days', async () => {
+  const now = new Date('2026-10-15T12:00:00.000Z');
+  const calls = [];
+  const http = {
+    async text() {
+      throw new Error('Cisco was disabled');
+    },
+    async json(url) {
+      calls.push(url);
+      const keyword = new URL(url).searchParams.get('keywordSearch');
+      if (keyword === 'NetScaler') {
+        return {
+          totalResults: 3,
+          vulnerabilities: [
+            nvdEntry({
+              id: 'CVE-2026-88771',
+              published: '2026-09-27T17:16:56.000',
+              description: 'Citrix NetScaler ADC and Citrix NetScaler Gateway allow remote code execution.',
+              severity: 'CRITICAL',
+              url: 'https://support.citrix.com/article/CTX697096'
+            }),
+            nvdEntry({
+              id: 'CVE-2026-200002',
+              published: '2026-10-01T00:00:00.000Z',
+              description: 'A vulnerability in Citrix NetScaler Console.'
+            }),
+            nvdEntry({
+              id: 'CVE-2026-100',
+              published: '2026-08-01T00:00:00.000Z',
+              description: 'Citrix NetScaler ADC old advisory.'
+            })
+          ]
+        };
+      }
+      if (keyword === 'BIG-IP') {
+        return {
+          totalResults: 2,
+          vulnerabilities: [
+            nvdEntry({
+              id: 'CVE-2026-94127',
+              published: '2026-09-20T00:00:00.000',
+              description: 'A vulnerability in BIG-IP APM.',
+              severity: 'HIGH',
+              url: 'https://my.f5.com/manage/s/article/K000163940'
+            }),
+            nvdEntry({
+              id: 'CVE-2026-300003',
+              published: '2026-10-02T00:00:00.000Z',
+              description: 'NGINX Plus is vulnerable.'
+            })
+          ]
+        };
+      }
+      throw new Error(`unexpected advisory url ${url}`);
+    }
+  };
+  const status = await collectStatus({
+    config: {
+      ...config,
+      providers: {},
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: true, retentionDays: 30, feedUrl: 'https://example.test/nvd' },
+        f5: { enabled: true, retentionDays: 30, feedUrl: 'https://example.test/nvd' }
+      }
+    },
+    now,
+    http,
+    readCitrix: true,
+    readF5: true,
+    log: () => {}
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls.filter((url) => url.includes('keywordSearch=NetScaler') && url.includes('pubStartDate=2026-09-15')).length, 1);
+  assert.equal(calls.filter((url) => url.includes('keywordSearch=BIG-IP')).length, 1);
+  assert.deepEqual(status.advisories.map((item) => item.id), ['citrix:CTX697096', 'f5:CVE-2026-94127']);
+  assert.deepEqual(status.advisories[0].cves, ['CVE-2026-88771']);
+  assert.equal(status.advisories[0].publishedAt, '2026-09-27T17:16:56.000Z');
+  assert.equal(status.citrixFeed.stale, false);
+  assert.equal(status.citrixFeed.rawCount, 3);
+  assert.equal(status.citrixFeed.shownCount, 1);
+  assert.equal(status.f5Feed.rawCount, 2);
+  assert.equal(status.f5Feed.shownCount, 1);
+  assert.equal(status.events.length, 0);
+});
+
+test('a failed NetScaler read keeps the previous advisory', async () => {
+  const previousItem = {
+    id: 'citrix:CVE-2026-88771',
+    source: 'citrix',
+    title: 'CVE-2026-88771',
+    url: 'https://support.citrix.com/article/CTX697096',
+    cves: ['CVE-2026-88771'],
+    severity: 'critical',
+    publishedAt: '2026-09-27T17:16:56.000Z',
+    summary: 'Citrix NetScaler ADC'
+  };
+  const status = await collectStatus({
+    config: {
+      ...config,
+      providers: {},
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: true, retentionDays: 30, feedUrl: 'https://example.test/nvd' },
+        f5: { enabled: false }
+      }
+    },
+    previous: {
+      mock: false,
+      advisories: [previousItem],
+      citrixFeed: {
+        sourceLabel: 'NetScaler advisories',
+        lastSuccess: '2026-10-15T11:00:00.000Z',
+        stale: false,
+        hasCache: true,
+        rawCount: 4,
+        shownCount: 1,
+        retentionDays: 30
+      }
+    },
+    now: new Date('2026-10-15T12:00:00.000Z'),
+    http: {
+      async text() {
+        throw new Error('Cisco was disabled');
+      },
+      async json() {
+        throw new Error('NetScaler advisories failed with HTTP 503');
+      }
+    },
+    readCitrix: true,
+    log: () => {}
+  });
+  assert.equal(status.advisories.length, 1);
+  assert.equal(status.advisories[0].id, 'citrix:CVE-2026-88771');
+  assert.equal(status.citrixFeed.stale, true);
+  assert.equal(status.citrixFeed.lastSuccess, '2026-10-15T11:00:00.000Z');
+  assert.equal(status.citrixFeed.rawCount, 4);
+  assert.equal(status.f5Feed, null);
+});
+
+test('NVD retrieval reads a second page', async () => {
+  const calls = [];
+  const http = {
+    async json(url) {
+      calls.push(url);
+      const start = Number(new URL(url).searchParams.get('startIndex') || 0);
+      if (start === 0) {
+        return {
+          totalResults: 2,
+          vulnerabilities: [nvdEntry({
+            id: 'CVE-2026-88771',
+            published: '2026-09-27T17:16:56.000Z',
+            description: 'Citrix NetScaler ADC is vulnerable.'
+          })]
+        };
+      }
+      return {
+        totalResults: 2,
+        vulnerabilities: [nvdEntry({
+          id: 'CVE-2026-88772',
+          published: '2026-09-26T17:16:56.000Z',
+          description: 'Citrix NetScaler Gateway is vulnerable.'
+        })]
+      };
+    }
+  };
+  const result = await retrieveCitrixAdvisories({
+    http,
+    feedUrl: 'https://example.test/nvd',
+    now: new Date('2026-10-15T12:00:00.000Z'),
+    retentionDays: 30
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(new URL(calls[1]).searchParams.get('startIndex'), '1');
+  assert.deepEqual(result.advisories.map((item) => item.id), ['citrix:CVE-2026-88771', 'citrix:CVE-2026-88772']);
+  await assert.rejects(
+    () => retrieveCitrixAdvisories({
+      http: { async json() { return []; } },
+      feedUrl: 'https://example.test/nvd',
+      now: new Date('2026-10-15T12:00:00.000Z'),
+      retentionDays: 30
+    }),
+    /malformed JSON/
+  );
+});
+
+const NASSTAR_PAGE = `
+<div id="CurrentStatusDisplayText">All systems working normally</div>
+<h5 class="card-title d-none d-md-table-cell">Cloud</h5>
+<table>
+<tr class="notfirstservicerow align-top" id="Email">
+<td class="service servicename">Email</td>
+<td class="service serviceicon"><svg class="bi bi-check-circle-fill"></svg></td>
+<td class="service serviceheadline">No service issues for &gt; 1 year.</td>
+</tr>
+</table>
+<h5 class="card-title d-none d-md-table-cell">Connectivity</h5>
+<tr class="notfirstservicerow align-top" id="Broadband">
+<td class="service servicename">Broadband</td>
+<td class="service serviceicon">
+<a class="iconforincident" title="<strong>Broadband</strong> (Planned Maintenance)<div id=closehint>Click anywhere to close.</div>" data-content="<em><div class=incident>Overnight router work.</div><ol><li>20 Nov 2026 at 01:00 - Window opens.</li><li>20 Nov 2026 at 04:00 - Window closes.</li></ol></em>">
+<svg class="bi bi-wrench"></svg>
+</a>
+</td>
+<td class="service serviceheadline">Planned Maintenance</td>
+</tr>
+<h5 class="card-title d-none d-md-table-cell">Service</h5>
+<tr class="notfirstservicerow align-top" id="Sentinel">
+<td class="service servicename">Sentinel</td>
+<td class="service serviceicon">
+<a class="iconforincident" id="idOutage_0" title="<strong>Sentinel</strong> (Service Outage)<div id=closehint>Click anywhere to close.</div>" data-content="<em><div class=incident><em>CS00418599 - PHP Group: Vulnerabilities in PHP</em> - We would like to share an update on our work to restore Sentinel.</div><ol><li>22 Oct 2026 at 07:45 - <strong>Incident raised</strong></li><li id=inc1>23 Oct 2026 at 17:00 - See <a href="https://www.ncsc.gov.uk/news/critical-security-issue-affecting-php">the NCSC notice</a>.</li><li id=inc2>26 Oct 2026 at 11:02 - This incident is now resolved.</li><li id=inc3>16 Nov 2026 at 17:20 - We would like to share an update on our work to restore Sentinel.</li><li id=updatecircleitem><div class=separator>Next update due</div><div class=incident>30 Nov 2026 at 17:00</div></li></ol></em>">
+<svg class="bi bi-exclamation-square-fill"></svg>
+</a>
+</td>
+<td class="service serviceheadline">Service Outage</td>
+</tr>
+<tr class="notfirstservicerow align-top" id="Portal">
+<td class="service servicename">Portal</td>
+<td class="service serviceicon"><svg class="bi bi-exclamation-triangle-fill"></svg></td>
+<td class="service serviceheadline">Service Slow</td>
+</tr>
+<tr class="notfirstservicerow align-top" id="WebMail">
+<td class="service servicename">Web Mail</td>
+<td class="service serviceicon">
+<a class="iconforincident" title="Web Mail (Resolved)" data-content="<em><div class=incident>Web mail is restored.</div><ol><li>1 Nov 2026 at 09:00 - This incident is now resolved.</li></ol></em>">
+<svg class="bi bi-check-circle-fill"></svg>
+</a>
+</td>
+<td class="service serviceheadline">Resolved</td>
+</tr>
+<tr class="notfirstservicerow align-top" id="INTERNAL_Secret">
+<td class="service servicename">Staff only</td>
+<td class="service serviceicon"><svg class="bi bi-exclamation-square-fill"></svg></td>
+<td class="service serviceheadline">Service Outage</td>
+</tr>
+`;
+
+test('Nasstar keeps the open Sentinel outage and the same allow-list rules as Syntura', () => {
+  const viewedAt = new Date('2026-11-19T12:00:00.000Z');
+  assert.equal(parseNasstarTimestamp('22 Oct 2026 at 07:45'), '2026-10-22T06:45:00.000Z');
+  assert.equal(parseNasstarTimestamp('16 Nov 2026 at 17:20'), '2026-11-16T17:20:00.000Z');
+  assert.equal(parseNasstarTimestamp('16 Jul 2026 at 17:20'), '2026-07-16T16:20:00.000Z');
+  const events = classifyNasstarPage(NASSTAR_PAGE, viewedAt);
+  const byService = Object.fromEntries(events.map((item) => [item.affectedServices[0], item]));
+  assert.equal(byService.Email, undefined);
+  assert.equal(JSON.stringify(events).includes('Staff only'), false);
+  assert.equal(byService.Sentinel.id, 'nasstar-CS00418599');
+  assert.equal(byService.Sentinel.severity, 'major');
+  assert.equal(byService.Sentinel.status, 'investigating');
+  assert.equal(byService.Sentinel.eventType, 'incident');
+  assert.equal(byService.Sentinel.isGlobal, false);
+  assert.deepEqual(byService.Sentinel.locations, []);
+  assert.equal(byService.Sentinel.startedAt, '2026-10-22T06:45:00.000Z');
+  assert.equal(byService.Sentinel.updatedAt, '2026-11-16T17:20:00.000Z');
+  assert.equal(byService.Sentinel.endedAt, null);
+  assert.match(byService.Sentinel.title, /Sentinel: CS00418599 - PHP Group: Vulnerabilities in PHP/);
+  assert.match(byService.Sentinel.summary, /restore Sentinel/);
+  assert.equal(/now resolved/i.test(byService.Sentinel.summary), false);
+  assert.equal(byService.Sentinel.sourceUrl, 'http://status.nasstar.com/');
+  assert.equal(byService.Broadband.eventType, 'maintenance');
+  assert.equal(byService.Broadband.status, 'scheduled');
+  assert.equal(byService.Broadband.scheduledFor, '2026-11-20T01:00:00.000Z');
+  assert.equal(byService.Broadband.scheduledUntil, '2026-11-20T04:00:00.000Z');
+  assert.equal(byService.Portal.severity, 'degraded');
+  assert.equal(byService['Web Mail'].status, 'resolved');
+  const nasstarSettings = { ...settings, now: viewedAt };
+  const sentinel = decideInclusion(byService.Sentinel, config.providers.nasstar, nasstarSettings);
+  assert.equal(sentinel.included, true);
+  assert.equal(sentinel.badges.includes('Allow-list not set'), true);
+  const named = decideInclusion(byService.Sentinel, {
+    ...config.providers.nasstar,
+    allowedServices: ['Sentinel']
+  }, nasstarSettings);
+  assert.equal(named.included, true);
+  assert.equal(named.badges.includes('Sentinel'), true);
+  const otherService = decideInclusion(byService.Sentinel, {
+    ...config.providers.nasstar,
+    allowedServices: ['Email']
+  }, nasstarSettings);
+  assert.equal(otherService.included, false);
+  const oldResolved = decideInclusion(byService['Web Mail'], config.providers.nasstar, nasstarSettings);
+  assert.equal(oldResolved.included, false);
+  assert.match(oldResolved.inclusionReason, /retention/i);
+});
+
+test('a failed Nasstar read keeps the saved incident', async () => {
+  const previous = {
+    mock: false,
+    events: [{ id: 'nasstar-CS00418599', sourceProvider: 'nasstar', included: true, title: 'Sentinel' }],
+    providers: {
+      nasstar: { hasCache: true, lastSuccess: '2026-11-19T11:00:00.000Z', sourceLabel: 'Nasstar status', rawCount: 1 }
+    }
+  };
+  const status = await collectStatus({
+    config: {
+      ...config,
+      providers: { nasstar: config.providers.nasstar },
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: false },
+        f5: { enabled: false }
+      }
+    },
+    previous,
+    now,
+    http: {
+      async text() {
+        throw new Error('Nasstar status cannot be read from this browser');
+      }
+    }
+  });
+  assert.equal(status.events.some((event) => event.id === 'nasstar-CS00418599'), true);
+  assert.equal(status.providers.nasstar.stale, true);
+  assert.match(status.providers.nasstar.error, /cannot be read from this browser/);
+  await assert.rejects(
+    () => retrieveNasstar({
+      http: { async text() { return '<html>All systems working normally</html>'; } },
+      providerConfig: {},
+      now
+    }),
+    /unexpected payload/
+  );
+});
+
+test('a browser refresh keeps the published Nasstar card when the collector drops it', async () => {
+  const sentinel = {
+    id: 'nasstar-CS00418599',
+    sourceProvider: 'nasstar',
+    included: true,
+    title: 'Sentinel: CS00418599 - PHP Group: Vulnerabilities in PHP',
+    eventType: 'incident',
+    status: 'investigating',
+    severity: 'major'
+  };
+  const published = {
+    mock: false,
+    providers: {
+      nasstar: {
+        id: 'nasstar',
+        name: 'Nasstar',
+        sourceLabel: 'Nasstar status',
+        hasCache: true,
+        stale: false,
+        error: null,
+        lastSuccess: '2026-11-19T12:15:43.342Z'
+      }
+    },
+    events: [sentinel]
+  };
+  const dropped = restorePublishedProviders({
+    mock: false,
+    providers: { azure: { id: 'azure', name: 'Microsoft Azure', hasCache: true, stale: false } },
+    events: [{ id: 'azure-1', sourceProvider: 'azure', included: true }]
+  }, published, ['nasstar']);
+  assert.equal(dropped.providers.nasstar.name, 'Nasstar');
+  assert.equal(dropped.providers.azure.name, 'Microsoft Azure');
+  assert.equal(dropped.events.some((event) => event.id === 'nasstar-CS00418599'), true);
+  assert.equal(dropped.events.some((event) => event.id === 'azure-1'), true);
+  const cleared = restorePublishedProviders({
+    mock: false,
+    providers: {
+      nasstar: { id: 'nasstar', name: 'Nasstar', hasCache: true, stale: false, lastSuccess: '2026-11-19T12:20:00.000Z', includedCount: 0 }
+    },
+    events: []
+  }, published, ['nasstar']);
+  assert.equal(cleared.providers.nasstar.lastSuccess, '2026-11-19T12:15:43.342Z');
+  assert.equal(cleared.events[0].id, 'nasstar-CS00418599');
+
+  let calls = 0;
+  const status = await collectStatus({
+    inBrowser: true,
+    config: {
+      ...config,
+      providers: { nasstar: config.providers.nasstar },
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: false },
+        f5: { enabled: false }
+      }
+    },
+    previous: published,
+    now,
+    http: {
+      async text() {
+        calls += 1;
+        return '<html>All systems working normally</html>';
+      }
+    }
+  });
+  assert.equal(calls, 0);
+  assert.equal(status.providers.nasstar.stale, false);
+  assert.equal(status.providers.nasstar.error, null);
+  assert.equal(status.events.some((event) => event.id === 'nasstar-CS00418599' && event.included), true);
 });

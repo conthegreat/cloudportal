@@ -9,12 +9,12 @@ Public feeds are labelled as public. They are not a personalised view of any sub
 ## What the page shows
 
 - Header status calculated only from events that passed the configured filter. The order is major outage, partial outage, degraded performance, maintenance, operational, then unknown or stale. A failed feed is not shown as operational.
-- One card each for Microsoft Azure, Google Cloud Platform, Amazon Web Services, Oracle Cloud, Cisco Umbrella, Cloudflare, GovWifi, and Syntura, formerly hSo.
+- One card each for Microsoft Azure, Google Cloud Platform, Amazon Web Services, Oracle Cloud, Cisco Umbrella, Cloudflare, GovWifi, Syntura, formerly hSo, and Nasstar.
 - **Current incidents.**
 - **Current and upcoming maintenance** (30 days ahead by default).
 - Resolved events kept for 24 hours.
 - A disclosure of excluded events and the reason each one was dropped.
-- The newest Cisco security advisories that name a CVE, from the Cisco PSIRT RSS feed, kept for 7 days. Check Point product CVEs from the public Security Advisories list, kept for 30 days. Neither list changes the overall status.
+- The newest Cisco security advisories that name a CVE, from the Cisco PSIRT RSS feed, kept for 7 days. Check Point product CVEs from the public Security Advisories list, kept for 30 days. NetScaler ADC and NetScaler Gateway CVEs, and F5 BIG-IP CVEs, kept for 7 days. None of these lists changes the overall status.
 - Times on screen in Europe/London, shown as GMT or BST. Stored timestamps are ISO 8601 UTC.
 
 ## Sources
@@ -33,12 +33,17 @@ Each row is an official feed. The page does not use a CORS proxy. A feed the bro
 | Cloudflare card | `https://www.cloudflarestatus.com/api/v2/summary.json`, then the same Statuspage paths as Cisco Umbrella | JSON | Browser and collection job. Label: **Cloudflare Status API**. |
 | GovWifi card | `https://status.wifi.service.gov.uk/api/v2/summary.json`, then the same Statuspage paths | JSON | Browser and collection job. Label: **GovWifi status**. The status page has no regional data centres, so the UK service is in scope. |
 | Syntura card | `https://api.synturastatus.io/data` | JSON | Browser and collection job. The public page is `https://synturastatus.io/`. Label: **Syntura status**. |
+| Nasstar card | `https://www.eclipse.net.uk/index.cfm?id=statusupdate&relocate=1` | HTML | Collection job. The browser is not allowed to read this host. The public page is `http://status.nasstar.com/`. Label: **Nasstar status**. |
 | Cisco security advisories | `https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml` | RSS | Browser and collection job. The list page is `https://sec.cloudapps.cisco.com/security/center/publicationListing.x`. |
 | Check Point security advisories | `https://iapi-services-ucs.checkpoint.com/public/api/support-center-mms/api/securityAdvisories/getAllActive` | JSON | Collection job only. The list page is `https://support.checkpoint.com/security-advisories`. |
+| NetScaler ADC and Gateway advisories | `https://services.nvd.nist.gov/rest/json/cves/2.0` | JSON | Collection job only. Filtered to NetScaler ADC and NetScaler Gateway. The list page is `https://support.citrix.com/support-home/topic-article-list?trendingCategory=20&trendingTopicName=Security%20Bulletin`. |
+| F5 BIG-IP advisories | `https://services.nvd.nist.gov/rest/json/cves/2.0` | JSON | Collection job only. Filtered to BIG-IP. The list page is `https://my.f5.com/manage/s/global-search/%40uri#f-f5_document_type=Security%20Advisory&aq=%40f5_archived`. |
 
 Cisco Umbrella status and Cisco PSIRT advisories are different feeds. Umbrella is service health for the configured regions. PSIRT is product security advisories for Cisco as a whole. The advisory list keeps items that name a CVE and drops advance notifications. A new Cisco advisory stays on the screen for 7 days (`advisories.cisco.retentionDays`). The page remembers that week in the browser, so a refresh does not clear it when the RSS read fails. The feed timestamp has no timezone, so it is read as UTC and shown in Europe/London.
 
 Check Point advisories are product CVEs from the public Security Advisories list. The browser is not allowed to read that JSON, so the open page takes it from the published snapshot. Items stay for 30 days (`advisories.checkpoint.retentionDays`). No Check Point account is used. The IPS archive at `advisories.checkpoint.com` and the Check Point Research blog are not this list.
+
+NetScaler ADC, NetScaler Gateway, and F5 BIG-IP CVEs come from the NVD CVE 2.0 API. Citrix and F5 do not publish a list the collector can read without an account. The collection job searches NVD for `NetScaler` and `BIG-IP`, then keeps an item only when the description or CPE names NetScaler ADC or NetScaler Gateway, or BIG-IP. Citrix Console, XenServer, and other non-ADC products are dropped. NGINX-only and F5OS-only items are dropped. The link is the Citrix CTX bulletin when NVD cites one, and the NVD record otherwise. NetScaler CVEs that share a CTX bulletin are shown as that one bulletin. The browser does not call NVD. The open page uses the published snapshot. Items stay for 7 days (`advisories.citrix.retentionDays` and `advisories.f5.retentionDays`). One NVD query covers at most 120 days. No vendor account and no NVD API key are used.
 
 **Reload status data** reads the provider feeds again. It does not stop at the saved snapshot. The collection time in the header is the time of that browser read. A provider that cannot be read keeps its snapshot and is marked stale. The header does not call that a fresh collection of every feed.
 
@@ -70,6 +75,7 @@ Check Point advisories are product CVEs from the public Security Advisories list
 │   │   ├── cisco-umbrella.js
 │   │   ├── cloudflare.js
 │   │   ├── syntura.js
+│   │   ├── nasstar.js
 │   │   └── statuspage.js
 │   └── schemas/
 │       └── status.schema.json
@@ -134,7 +140,7 @@ Edit `config/providers.json`.
 | Field | Meaning |
 | --- | --- |
 | `dashboardTitle`, `organisation`, `timeZone` | Page identity. The collector stores the time zone; the page formats times in Europe/London. |
-| `refreshMinutes` | How often an open page reads the feeds it can reach. Default 5 minutes. The published snapshot, which Azure and Check Point advisories use, is refreshed by the workflow schedule. |
+| `refreshMinutes` | How often an open page reads the feeds it can reach. Default 5 minutes. The published snapshot, which Azure, Nasstar, and Check Point advisories use, is refreshed by the workflow schedule. |
 | `maintenanceLookAheadDays` | Upcoming maintenance window. Default 30. In-progress maintenance is kept even if it started earlier. |
 | `recentlyResolvedHours` | How long a resolved or completed event stays on the page. Default 24. |
 | `mockData` | Must stay `false` for the live collector. |
@@ -142,7 +148,7 @@ Edit `config/providers.json`.
 | `allowedRegions`, `allowedLocations`, `allowedServices` | Scope for the dashboard. Matching is case-insensitive. |
 | `includeGlobal` | When `true`, an event marked explicitly global can be included. |
 | `blockedRegions`, `blockedLocations` | Drop an event that is limited to these places. |
-| `syntura.includeWhenUnconfigured` | When the Syntura allow-lists are both empty, published Syntura events are included and badged **Allow-list not set**. Fill `allowedServices` or `allowedLocations` and only matches remain. |
+| `syntura.includeWhenUnconfigured`, `nasstar.includeWhenUnconfigured` | When that provider’s allow-lists are both empty, its events are included and badged **Allow-list not set**. Fill `allowedServices` or `allowedLocations` and only matches remain. |
 
 Azure regions in config are `uksouth` and `ukwest`. AWS is `eu-west-2`. Google Cloud is `europe-west2`. Oracle Cloud is `uk-london-1` (UK South, London) and `uk-cardiff-1` (UK West, Newport). Cloudflare London is `LHR`. GovWifi uses `uk` because that status page does not split the service by data centre.
 
@@ -154,7 +160,7 @@ An event is included when a structured region or component matches an allowed va
 
 `.github/workflows/deploy-without-commit.yml` is the live publisher. It runs on `workflow_dispatch` and at minutes 7, 14, 22, 29, 37, 44, 52 and 59 of each hour. GitHub often never creates runs for a `*/5` schedule, and it can start a scheduled run later than the cron time. It may also pause schedules after 60 days without a repository commit.
 
-The job fetches every provider and the Check Point advisory list, then deploys the site. It does not commit `data/status.json`. It passes `--publish`, so the saved snapshot gets a new collection time even when the incidents have not changed. **Reload status data** reads the provider feeds in the browser, and the page does the same when it opens and about every 5 minutes after that. Azure’s public RSS feed does not allow browser requests. That card uses the published snapshot. It is not listed as a failed feed. On each refresh the page reads `data/status.json` again and keeps the Azure snapshot when the published copy is newer. Check Point advisories are read on the same schedule and shown from that snapshot. Cisco advisories are read by the browser on the 5-minute refresh.
+The job fetches every provider and the Check Point, NetScaler, and F5 advisory lists, then deploys the site. It does not commit `data/status.json`. It passes `--publish`, so the saved snapshot gets a new collection time even when the incidents have not changed. **Reload status data** reads the provider feeds in the browser, and the page does the same when it opens and about every 5 minutes after that. Azure’s public RSS feed and the Nasstar status page do not allow browser requests. Those cards use the published snapshot. They are not listed as failed feeds. On each refresh the page reads `data/status.json` again and keeps the Azure and Nasstar snapshots when the published copy is newer. Check Point, NetScaler, and F5 advisories are read on the same schedule and shown from that snapshot. Cisco advisories are read by the browser on the 5-minute refresh.
 
 `.github/workflows/update-status.yml` is manual. Run it when the copy of `data/status.json` in the repository should be updated. It commits only when the events or provider errors change, so a timestamp by itself does not create a commit. Permission is `contents: write`. One failed provider keeps that provider’s previous events, marks it stale, and lets the others update. The commit identity is `github-actions[bot]`. The workflow does not print secrets.
 
@@ -211,8 +217,11 @@ Account-specific AWS Health is not part of this version. A later EventBridge or 
 | Cloudflare | `https://www.cloudflarestatus.com/api/v2/summary.json` plus the related Statuspage JSON paths | Cloudflare Status API |
 | GovWifi | `https://status.wifi.service.gov.uk/api/v2/summary.json` plus the related Statuspage JSON paths | GovWifi status |
 | Syntura, formerly hSo | `https://api.synturastatus.io/data` | Syntura status |
+| Nasstar | `https://www.eclipse.net.uk/index.cfm?id=statusupdate&relocate=1` | Nasstar status. Collection job only. |
 | Cisco security advisories | `https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml` | Cisco PSIRT RSS. Shown beside the provider cards, not as a status card. Kept for 7 days. |
 | Check Point security advisories | `https://iapi-services-ucs.checkpoint.com/public/api/support-center-mms/api/securityAdvisories/getAllActive` | Check Point product CVEs. Collection job only. Shown in a list under Cisco. Kept for 30 days. |
+| NetScaler ADC and Gateway advisories | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD CVE records filtered to NetScaler ADC and NetScaler Gateway. Collection job only. Kept for 7 days. |
+| F5 BIG-IP advisories | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD CVE records filtered to BIG-IP. Collection job only. Kept for 7 days. |
 
 ## Integrations that need authentication
 
@@ -222,7 +231,7 @@ Account-specific AWS Health is not part of this version. A later EventBridge or 
 | Google Cloud Service Health | Project events, including events the public board may not list. Card label **Google Cloud Service Health**. | Public `incidents.json` only. |
 | AWS Health (account) | Not implemented. Documented so it can be added later. | Public AWS Health RSS only. |
 
-Cisco Umbrella, Cloudflare and Syntura use public status APIs. No extra secret is required.
+Cisco Umbrella, Cloudflare, Syntura and Nasstar use public status pages. No extra secret is required. Nasstar is read by the collection job because the browser is not allowed to fetch that page.
 
 ## Known limitations
 
@@ -244,6 +253,8 @@ Cisco Umbrella, Cloudflare and Syntura use public status APIs. No extra secret i
 
 **Syntura.** `https://synturastatus.io/` is a single-page app. The collector calls `https://api.synturastatus.io/data`, which is the JSON endpoint the official app loads. Syntura does not publish a stable contract for that URL, so the path can change and the adapter will then fail closed: the last good Syntura events stay, marked stale. Only the first page is requested. Staff fields (`adminuser`, names and hashes) are discarded. Device names that Syntura puts in the public title are kept. The source link is the status site, not an invented per-item URL. With empty allow-lists, events are included until `allowedServices` or `allowedLocations` is filled in.
 
+**Nasstar.** The public board is [Nasstar service status](http://status.nasstar.com/), which redirects to the Eclipse status page. That page is HTML and does not allow browser requests, so the card uses the published snapshot. A refresh does not request the page and does not drop the card when the browser read fails or when an older cached collector does not return Nasstar. It puts the published Nasstar card and events back after every refresh. A service row is an event only when it is not on the green “no service issues” icon. The page banner is ignored, because it can say that everything is normal while a service row is still an outage. The current row headline decides the state. An older “resolved” line in the history does not close an outage that has a later update. Times are UK wall time. The page does not name a location. With empty allow-lists, events are included until `allowedServices` or `allowedLocations` is filled in. Rows marked internal are dropped. The source link is `http://status.nasstar.com/`.
+
 **Schedule and freshness.** A quiet feed does not make a provider stale. Stale is set only when a later retrieval fails and cached events are reused. In the browser, `generatedAt` is the time that read started, including when the included events have not changed. The repository file is rewritten on a timestamp-only run only when the collector is started with `--publish`.
 
 **Statuspage partial failure.** Cloudflare and Cisco request `/api/v2/summary.json` first, then components, unresolved incidents, incident history, and active and upcoming maintenance. A 404 on a later path is a warning when another path succeeded. If every path fails, that provider fails and the others continue.
@@ -254,14 +265,14 @@ Cisco Umbrella, Cloudflare and Syntura use public status APIs. No extra secret i
 node --test tests/
 ```
 
-The tests cover the region rules for all eight providers, retention, the maintenance look-ahead, mock include and exclude flags, stale and empty-cache status, RSS parsing, and removal of Syntura staff fields. They do not call the network.
+The tests cover the region rules for all nine providers, retention, the maintenance look-ahead, mock include and exclude flags, stale and empty-cache status, RSS parsing, removal of Syntura staff fields, the Nasstar service-status page, and the Cisco, Check Point, NetScaler, and F5 advisory filters. They do not call the network.
 
 ## Security
 
 - No provider credentials in the site, the config file, or the committed JSON.
 - Provider text is written with `textContent`. The page does not use `innerHTML` for feed content. HTML in summaries is stripped before it is stored.
 - External links use `rel="noopener noreferrer"` and an `http` or `https` URL check.
-- The page sets a Content Security Policy. `connect-src` allows only this site and the official feed hosts: `azure.status.microsoft`, `status.cloud.google.com`, `status.aws.amazon.com`, `ocistatus.oraclecloud.com`, `www.cloudflarestatus.com`, `status.umbrella.cisco.com`, `status.wifi.service.gov.uk`, `api.synturastatus.io` and `sec.cloudapps.cisco.com`. Check Point advisories are not fetched by the browser. There is no CORS proxy.
+- The page sets a Content Security Policy. `connect-src` allows only this site and the official feed hosts: `azure.status.microsoft`, `status.cloud.google.com`, `status.aws.amazon.com`, `ocistatus.oraclecloud.com`, `www.cloudflarestatus.com`, `status.umbrella.cisco.com`, `status.wifi.service.gov.uk`, `api.synturastatus.io` and `sec.cloudapps.cisco.com`. Check Point, NetScaler, and F5 advisories are not fetched by the browser. Nasstar is not fetched by the browser. There is no CORS proxy.
 - Collector requests time out after 20 seconds and reject bodies over 8 MB. Malformed JSON and XML fail that provider only.
 - GitHub Actions are pinned to commit SHAs. Workflow permissions are limited to the job.
 

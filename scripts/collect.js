@@ -1,5 +1,8 @@
 import { CHECKPOINT_ADVISORY_FEED, CHECKPOINT_ADVISORY_PAGE, retainCheckpointAdvisories, retrieveCheckpointAdvisories } from './advisories/checkpoint.js';
 import { CISCO_ADVISORY_FEED, CISCO_ADVISORY_PAGE, retainCiscoAdvisories, retrieveCiscoAdvisories } from './advisories/cisco-psirt.js';
+import { CITRIX_ADVISORY_PAGE, retainCitrixAdvisories, retrieveCitrixAdvisories } from './advisories/citrix.js';
+import { F5_ADVISORY_PAGE, retainF5Advisories, retrieveF5Advisories } from './advisories/f5.js';
+import { NVD_CVE_FEED } from './advisories/nvd.js';
 import { decideInclusion } from './filter.js';
 import { createHttp } from './lib/http.js';
 import { publicError } from './lib/text.js';
@@ -14,31 +17,92 @@ function reasonCounts(events) {
   return counts;
 }
 
+const SNAPSHOT_SOURCES = new Set(['checkpoint', 'citrix', 'f5']);
+
 function advisoriesBySource(advisories) {
-  const cisco = [];
-  const checkpoint = [];
+  const grouped = { cisco: [], checkpoint: [], citrix: [], f5: [] };
   for (const item of advisories || []) {
-    if (item?.source === 'checkpoint') checkpoint.push(item);
-    else if (item) cisco.push(item);
+    if (!item) continue;
+    if (SNAPSHOT_SOURCES.has(item.source)) grouped[item.source].push(item);
+    else grouped.cisco.push(item);
   }
-  return { cisco, checkpoint };
+  return grouped;
 }
 
-function checkpointFeedFrom(config, advisories, previousFeed, now, { stale, error, rawCount }) {
-  const checkpointConfig = config.advisories?.checkpoint || {};
-  const retentionDays = Number(checkpointConfig.retentionDays) > 0 ? Number(checkpointConfig.retentionDays) : 30;
-  return {
-    sourceLabel: previousFeed?.sourceLabel || 'Check Point advisories',
-    feedUrl: checkpointConfig.feedUrl || CHECKPOINT_ADVISORY_FEED,
-    statusPageUrl: checkpointConfig.statusPageUrl || CHECKPOINT_ADVISORY_PAGE,
-    lastSuccess: stale ? (previousFeed?.lastSuccess || null) : now.toISOString(),
+function snapshotAdvisoryTask({
+  config,
+  configKey,
+  enabledWhenMissing,
+  storedItems,
+  previousFeed,
+  now,
+  http,
+  log,
+  readOverride,
+  defaultFeed,
+  defaultPage,
+  defaultDays,
+  defaultLabel,
+  logName,
+  retain,
+  retrieve
+}) {
+  const configured = config.advisories?.[configKey];
+  const section = configured || (enabledWhenMissing ? { enabled: true } : { enabled: false });
+  const retentionDays = Number(section.retentionDays) > 0 ? Number(section.retentionDays) : defaultDays;
+  const feedUrl = section.feedUrl || defaultFeed;
+  const statusPageUrl = section.statusPageUrl || defaultPage;
+  const keep = (incoming) => retain(incoming, storedItems, { now, retentionDays });
+  const feedFrom = (advisories, previous, { stale, error, rawCount }) => ({
+    sourceLabel: previous?.sourceLabel || defaultLabel,
+    feedUrl,
+    statusPageUrl,
+    lastSuccess: stale ? (previous?.lastSuccess || null) : now.toISOString(),
     stale,
     error,
     hasCache: advisories.length > 0,
-    rawCount: rawCount ?? previousFeed?.rawCount ?? 0,
+    rawCount: rawCount ?? previous?.rawCount ?? 0,
     shownCount: advisories.length,
     retentionDays
-  };
+  });
+  if (section.enabled === false) return Promise.resolve({ advisories: [], feed: null });
+  const readHere = (readOverride ?? typeof window === 'undefined') && section.enabled !== false;
+  if (!readHere) {
+    return Promise.resolve().then(() => {
+      const advisories = keep([]);
+      return {
+        advisories,
+        feed: previousFeed ? {
+          ...previousFeed,
+          retentionDays,
+          shownCount: advisories.length,
+          hasCache: advisories.length > 0 || previousFeed.hasCache === true
+        } : null
+      };
+    });
+  }
+  return retrieve({ http, feedUrl, now, retentionDays }).then((result) => {
+    const advisories = keep(result.advisories);
+    return {
+      advisories,
+      feed: {
+        ...feedFrom(advisories, null, { stale: false, error: null, rawCount: result.rawCount }),
+        sourceLabel: result.sourceLabel || defaultLabel
+      }
+    };
+  }).catch((error) => {
+    const message = publicError(error);
+    log(`[${logName}] retrieval failed: ${message}`);
+    const advisories = keep([]);
+    return {
+      advisories,
+      feed: feedFrom(advisories, previousFeed, {
+        stale: true,
+        error: message,
+        rawCount: previousFeed?.rawCount || 0
+      })
+    };
+  });
 }
 
 export async function collectStatus({
@@ -48,9 +112,13 @@ export async function collectStatus({
   log = () => {},
   now = new Date(),
   http = createHttp(),
-  readCheckpoint
+  readCheckpoint,
+  readCitrix,
+  readF5,
+  inBrowser
 } = {}) {
   const usablePrevious = previous && previous.mock !== true ? previous : null;
+  const browserRun = inBrowser === true || (inBrowser !== false && typeof window !== 'undefined');
   const settings = {
     now,
     recentlyResolvedHours: config.recentlyResolvedHours,
@@ -104,53 +172,87 @@ export async function collectStatus({
         }
       };
     });
-  const checkpointConfig = config.advisories?.checkpoint || { enabled: true };
-  const checkpointDays = Number(checkpointConfig.retentionDays) > 0 ? Number(checkpointConfig.retentionDays) : 30;
-  const keepCheckpoint = (incoming) => retainCheckpointAdvisories(incoming, stored.checkpoint, { now, retentionDays: checkpointDays });
-  const readCheckpointHere = (readCheckpoint ?? typeof window === 'undefined') && checkpointConfig.enabled !== false;
-  const checkpointTask = checkpointConfig.enabled === false
-    ? Promise.resolve({ advisories: [], feed: null })
-    : !readCheckpointHere
-      ? Promise.resolve().then(() => {
-        const advisories = keepCheckpoint([]);
-        const previousFeed = usablePrevious?.checkpointFeed || null;
-        return {
-          advisories,
-          feed: previousFeed ? {
-            ...previousFeed,
-            shownCount: advisories.length,
-            hasCache: advisories.length > 0 || previousFeed.hasCache === true
-          } : null
-        };
-      })
-      : retrieveCheckpointAdvisories({
-        http,
-        feedUrl: checkpointConfig.feedUrl || CHECKPOINT_ADVISORY_FEED
-      }).then((result) => {
-        const advisories = keepCheckpoint(result.advisories);
-        return {
-          advisories,
-          feed: checkpointFeedFrom(config, advisories, null, now, {
-            stale: false,
-            error: null,
-            rawCount: result.rawCount
-          })
-        };
-      }).catch((error) => {
-        const message = publicError(error);
-        log(`[checkpoint-advisories] retrieval failed: ${message}`);
-        const advisories = keepCheckpoint([]);
-        return {
-          advisories,
-          feed: checkpointFeedFrom(config, advisories, usablePrevious?.checkpointFeed, now, {
-            stale: true,
-            error: message,
-            rawCount: usablePrevious?.checkpointFeed?.rawCount || 0
-          })
-        };
-      });
+  const checkpointTask = snapshotAdvisoryTask({
+    config,
+    configKey: 'checkpoint',
+    enabledWhenMissing: true,
+    storedItems: stored.checkpoint,
+    previousFeed: usablePrevious?.checkpointFeed,
+    now,
+    http,
+    log,
+    readOverride: readCheckpoint,
+    defaultFeed: CHECKPOINT_ADVISORY_FEED,
+    defaultPage: CHECKPOINT_ADVISORY_PAGE,
+    defaultDays: 30,
+    defaultLabel: 'Check Point advisories',
+    logName: 'checkpoint-advisories',
+    retain: retainCheckpointAdvisories,
+    retrieve: retrieveCheckpointAdvisories
+  });
+  const citrixTask = snapshotAdvisoryTask({
+    config,
+    configKey: 'citrix',
+    enabledWhenMissing: false,
+    storedItems: stored.citrix,
+    previousFeed: usablePrevious?.citrixFeed,
+    now,
+    http,
+    log,
+    readOverride: readCitrix,
+    defaultFeed: NVD_CVE_FEED,
+    defaultPage: CITRIX_ADVISORY_PAGE,
+    defaultDays: 7,
+    defaultLabel: 'NetScaler advisories',
+    logName: 'citrix-advisories',
+    retain: retainCitrixAdvisories,
+    retrieve: retrieveCitrixAdvisories
+  });
+  const f5Task = snapshotAdvisoryTask({
+    config,
+    configKey: 'f5',
+    enabledWhenMissing: false,
+    storedItems: stored.f5,
+    previousFeed: usablePrevious?.f5Feed,
+    now,
+    http,
+    log,
+    readOverride: readF5,
+    defaultFeed: NVD_CVE_FEED,
+    defaultPage: F5_ADVISORY_PAGE,
+    defaultDays: 7,
+    defaultLabel: 'F5 BIG-IP advisories',
+    logName: 'f5-advisories',
+    retain: retainF5Advisories,
+    retrieve: retrieveF5Advisories
+  });
   const settled = await Promise.all(enabled.map(async (provider) => {
     const providerConfig = config.providers[provider.id];
+    if (browserRun && provider.snapshotOnly) {
+      const cachedEvents = usablePrevious?.events?.filter((event) => event.sourceProvider === provider.id) || [];
+      const previousMeta = usablePrevious?.providers?.[provider.id];
+      const hasCache = Boolean(previousMeta?.hasCache) || cachedEvents.length > 0;
+      log(`[${provider.id}] browser is using the published snapshot`);
+      return {
+        id: provider.id,
+        events: cachedEvents,
+        meta: {
+          id: provider.id,
+          name: provider.name,
+          sourceLabel: previousMeta?.sourceLabel || 'Published snapshot',
+          statusPageUrl: providerConfig.statusPageUrl || previousMeta?.statusPageUrl || '',
+          lastSuccess: previousMeta?.lastSuccess || null,
+          stale: false,
+          error: null,
+          hasCache,
+          rawCount: previousMeta?.rawCount ?? cachedEvents.length,
+          includedCount: cachedEvents.filter((event) => event.included).length,
+          excludedCount: cachedEvents.filter((event) => event.included === false).length,
+          exclusionReasons: previousMeta?.exclusionReasons || {},
+          warnings: previousMeta?.warnings || []
+        }
+      };
+    }
     try {
       const result = await provider.run({ http, providerConfig, env, log, now });
       const decided = result.events.map((event) => decideInclusion(event, providerConfig, settings));
@@ -216,9 +318,18 @@ export async function collectStatus({
     events.push(...item.events);
   }
   events.sort((left, right) => String(left.id).localeCompare(String(right.id)));
-  const [advisoryResult, checkpointResult] = await Promise.all([advisoryTask, checkpointTask]);
-  const advisories = [...(advisoryResult?.advisories || []), ...(checkpointResult?.advisories || [])]
-    .sort((left, right) => String(right.publishedAt || '').localeCompare(String(left.publishedAt || '')));
+  const [advisoryResult, checkpointResult, citrixResult, f5Result] = await Promise.all([
+    advisoryTask,
+    checkpointTask,
+    citrixTask,
+    f5Task
+  ]);
+  const advisories = [
+    ...(advisoryResult?.advisories || []),
+    ...(checkpointResult?.advisories || []),
+    ...(citrixResult?.advisories || []),
+    ...(f5Result?.advisories || [])
+  ].sort((left, right) => String(right.publishedAt || '').localeCompare(String(left.publishedAt || '')));
   return {
     schemaVersion: 1,
     mock: false,
@@ -234,6 +345,8 @@ export async function collectStatus({
     events,
     advisories,
     advisoryFeed: advisoryResult?.feed || null,
-    checkpointFeed: checkpointResult?.feed || null
+    checkpointFeed: checkpointResult?.feed || null,
+    citrixFeed: citrixResult?.feed || null,
+    f5Feed: f5Result?.feed || null
   };
 }

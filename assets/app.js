@@ -1,6 +1,9 @@
 import { retainCheckpointAdvisories } from '../scripts/advisories/checkpoint.js';
 import { retainCiscoAdvisories } from '../scripts/advisories/cisco-psirt.js';
+import { retainCitrixAdvisories } from '../scripts/advisories/citrix.js';
+import { retainF5Advisories } from '../scripts/advisories/f5.js';
 import { collectStatus } from '../scripts/collect.js';
+import { restorePublishedProviders } from '../scripts/lib/published-provider.js?v=19';
 import {
   formatAge,
   formatDuration,
@@ -16,7 +19,7 @@ import {
   statusLabel
 } from './status-model.js';
 
-const ORDER = ['azure', 'gcp', 'aws', 'oracle', 'ciscoUmbrella', 'cloudflare', 'govwifi', 'syntura', 'example-empty'];
+const ORDER = ['azure', 'gcp', 'aws', 'oracle', 'ciscoUmbrella', 'cloudflare', 'govwifi', 'syntura', 'nasstar', 'example-empty'];
 const LETTERS = {
   azure: 'Az',
   gcp: 'G',
@@ -26,12 +29,22 @@ const LETTERS = {
   cloudflare: 'Cf',
   govwifi: 'Gw',
   syntura: 'Sy',
+  nasstar: 'Na',
   'example-empty': 'Ex'
 };
+const PUBLISHED_SNAPSHOT_PROVIDERS = ['azure', 'nasstar'];
+const SNAPSHOT_ONLY_PROVIDERS = ['nasstar'];
 
 const ADVISORY_STORE = 'cisco-psirt-week';
 const ADVISORY_DAYS = 7;
 const CHECKPOINT_DAYS = 30;
+const CITRIX_DAYS = 7;
+const F5_DAYS = 7;
+const SNAPSHOT_ADVISORIES = [
+  { source: 'checkpoint', feed: 'checkpointFeed', retain: retainCheckpointAdvisories, days: CHECKPOINT_DAYS },
+  { source: 'citrix', feed: 'citrixFeed', retain: retainCitrixAdvisories, days: CITRIX_DAYS },
+  { source: 'f5', feed: 'f5Feed', retain: retainF5Advisories, days: F5_DAYS }
+];
 const state = { mode: 'live', status: null, checkedAt: null, snapshotAt: null, freshness: 'pending' };
 let refreshing = false;
 
@@ -46,6 +59,10 @@ const els = {
   ciscoAdvisoryNote: document.querySelector('#cisco-advisory-note'),
   checkpointAdvisories: document.querySelector('#checkpoint-advisories'),
   checkpointAdvisoryNote: document.querySelector('#checkpoint-advisory-note'),
+  citrixAdvisories: document.querySelector('#citrix-advisories'),
+  citrixAdvisoryNote: document.querySelector('#citrix-advisory-note'),
+  f5Advisories: document.querySelector('#f5-advisories'),
+  f5AdvisoryNote: document.querySelector('#f5-advisory-note'),
   incidents: document.querySelector('#incidents'),
   maintenance: document.querySelector('#maintenance'),
   resolved: document.querySelector('#resolved'),
@@ -99,12 +116,17 @@ function advisoryChip(severity) {
   return chip(status, label);
 }
 
-function isCheckpointAdvisory(item) {
-  return item?.source === 'checkpoint';
+function isSnapshotAdvisory(item) {
+  return SNAPSHOT_ADVISORIES.some((spec) => spec.source === item?.source);
+}
+
+function isCiscoAdvisory(item) {
+  return Boolean(item) && !isSnapshotAdvisory(item);
 }
 
 function advisoryArticle(item, zone) {
-  const checkpoint = isCheckpointAdvisory(item);
+  const source = item.source || 'cisco';
+  const snapshot = isSnapshotAdvisory(item);
   const cves = item.cves || [];
   const shown = cves.slice(0, 3).join(', ');
   const extra = cves.length > 3 ? ` +${cves.length - 3} more` : '';
@@ -115,13 +137,14 @@ function advisoryArticle(item, zone) {
       h('span', { class: 'visually-hidden', text: ' (opens in a new tab)' })
     ])
     : document.createTextNode(item.title);
-  const meta = checkpoint || !shown ? when : `${shown}${extra} · ${when}`;
-  return h('article', { class: 'advisory', 'data-severity': item.severity || 'unrated', 'data-source': checkpoint ? 'checkpoint' : 'cisco' }, [
+  const titleListsCves = cves.length > 0 && cves.every((cve) => String(item.title || '').includes(cve));
+  const meta = (snapshot && titleListsCves) || !shown ? when : `${shown}${extra} · ${when}`;
+  return h('article', { class: 'advisory', 'data-severity': item.severity || 'unrated', 'data-source': source }, [
     h('div', { class: 'advisory-top' }, [
       h('h3', {}, [title]),
       advisoryChip(item.severity)
     ]),
-    checkpoint && item.summary ? h('p', { class: 'advisory-summary', text: item.summary }) : null,
+    snapshot && item.summary ? h('p', { class: 'advisory-summary', text: item.summary }) : null,
     h('p', { class: 'meta', text: meta })
   ]);
 }
@@ -169,24 +192,40 @@ function renderAdvisoryGroup(container, note, items, zone, days, feed, mock) {
 
 function renderAdvisories(status, zone) {
   const items = Array.isArray(status.advisories) ? status.advisories : [];
-  const ciscoDays = status.advisoryFeed?.retentionDays || ADVISORY_DAYS;
-  const checkpointDays = status.checkpointFeed?.retentionDays || CHECKPOINT_DAYS;
   renderAdvisoryGroup(
     els.ciscoAdvisories,
     els.ciscoAdvisoryNote,
-    items.filter((item) => !isCheckpointAdvisory(item)),
+    items.filter(isCiscoAdvisory),
     zone,
-    ciscoDays,
+    status.advisoryFeed?.retentionDays || ADVISORY_DAYS,
     status.advisoryFeed,
     status.mock
   );
   renderAdvisoryGroup(
     els.checkpointAdvisories,
     els.checkpointAdvisoryNote,
-    items.filter(isCheckpointAdvisory),
+    items.filter((item) => item?.source === 'checkpoint'),
     zone,
-    checkpointDays,
+    status.checkpointFeed?.retentionDays || CHECKPOINT_DAYS,
     status.checkpointFeed,
+    status.mock
+  );
+  renderAdvisoryGroup(
+    els.citrixAdvisories,
+    els.citrixAdvisoryNote,
+    items.filter((item) => item?.source === 'citrix'),
+    zone,
+    status.citrixFeed?.retentionDays || CITRIX_DAYS,
+    status.citrixFeed,
+    status.mock
+  );
+  renderAdvisoryGroup(
+    els.f5Advisories,
+    els.f5AdvisoryNote,
+    items.filter((item) => item?.source === 'f5'),
+    zone,
+    status.f5Feed?.retentionDays || F5_DAYS,
+    status.f5Feed,
     status.mock
   );
 }
@@ -398,17 +437,19 @@ async function refreshFromProviders() {
   state.freshness = 'pending';
   els.updated.textContent = 'Refreshing provider feeds…';
   setChecked('');
+  let published = null;
   try {
     const configResponse = await fetch(`config/providers.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!configResponse.ok) throw new Error('Config could not be read');
     const config = await configResponse.json();
-    const published = await readSnapshot();
+    published = await readSnapshot();
     if (published?.generatedAt) state.snapshotAt = published.generatedAt;
-    const status = await collectStatus({
+    const collected = await collectStatus({
       config,
-      previous: withSnapshotAdvisories(withStoredAdvisories(withNewerPublishedProvider(state.status, published, 'azure')), published),
+      previous: withSnapshotAdvisories(withStoredAdvisories(withNewerPublishedProviders(state.status, published, PUBLISHED_SNAPSHOT_PROVIDERS)), published),
       env: {}
     });
+    const status = restorePublishedProviders(collected, published, SNAPSHOT_ONLY_PROVIDERS);
     rememberAdvisories(status);
     const freshCount = Object.values(status.providers).filter((meta) => !meta.stale && meta.hasCache).length;
     state.status = status;
@@ -424,7 +465,9 @@ async function refreshFromProviders() {
         : `Feeds refreshed just now. Overall status is ${overall}.`;
   } catch (error) {
     state.freshness = 'snapshot';
-    if (state.status) render(withStoredAdvisories(state.status) || state.status);
+    const fallback = state.status ? withStoredAdvisories(state.status) || state.status : null;
+    const restored = restorePublishedProviders(fallback, published, SNAPSHOT_ONLY_PROVIDERS);
+    if (restored) render(restored);
     else setChecked('The provider feeds could not be refreshed. There is no saved snapshot.');
     els.live.textContent = 'The provider feeds could not be refreshed.';
     console.error(error?.message || 'refresh failed');
@@ -446,7 +489,7 @@ function readAdvisoryStore() {
 
 function rememberAdvisories(status) {
   if (!status || status.mock || !Array.isArray(status.advisories)) return;
-  const cisco = status.advisories.filter((item) => !isCheckpointAdvisory(item));
+  const cisco = status.advisories.filter(isCiscoAdvisory);
   if (status.advisoryFeed?.stale && cisco.length === 0) return;
   localStorage.setItem(ADVISORY_STORE, JSON.stringify({
     advisories: cisco,
@@ -457,14 +500,14 @@ function rememberAdvisories(status) {
 function withStoredAdvisories(status) {
   const stored = readAdvisoryStore();
   const base = status && status.mock !== true ? status : null;
-  const checkpoint = (base?.advisories || []).filter(isCheckpointAdvisory);
+  const snapshots = (base?.advisories || []).filter(isSnapshotAdvisory);
   if (!stored && !base?.advisories) return base;
   const cisco = retainCiscoAdvisories(
-    (base?.advisories || []).filter((item) => !isCheckpointAdvisory(item)),
-    stored?.advisories || [],
+    (base?.advisories || []).filter(isCiscoAdvisory),
+    (stored?.advisories || []).filter(isCiscoAdvisory),
     { now: new Date(), retentionDays: ADVISORY_DAYS }
   );
-  const advisories = [...cisco, ...checkpoint];
+  const advisories = [...cisco, ...snapshots];
   if (!base) {
     return cisco.length ? {
       mock: false,
@@ -498,28 +541,32 @@ function withStoredAdvisories(status) {
 
 function withSnapshotAdvisories(status, published) {
   const base = status && status.mock !== true ? status : null;
-  const publishedCheckpoint = (published?.advisories || []).filter(isCheckpointAdvisory);
-  const currentCheckpoint = (base?.advisories || []).filter(isCheckpointAdvisory);
-  if (!publishedCheckpoint.length && !published?.checkpointFeed) return base;
-  const days = Number(published?.checkpointFeed?.retentionDays) > 0
-    ? Number(published.checkpointFeed.retentionDays)
-    : CHECKPOINT_DAYS;
-  const checkpoint = retainCheckpointAdvisories(publishedCheckpoint, currentCheckpoint, {
-    now: new Date(),
-    retentionDays: days
+  if (!published) return base;
+  const touched = SNAPSHOT_ADVISORIES.filter((spec) => {
+    const publishedItems = (published.advisories || []).some((item) => item?.source === spec.source);
+    return publishedItems || published[spec.feed];
   });
-  const cisco = (base?.advisories || []).filter((item) => !isCheckpointAdvisory(item));
-  const currentAt = Date.parse(base?.checkpointFeed?.lastSuccess || 0);
-  const publishedAt = Date.parse(published?.checkpointFeed?.lastSuccess || 0);
-  const checkpointFeed = publishedAt > currentAt ? published.checkpointFeed : (base?.checkpointFeed || published?.checkpointFeed || null);
-  if (!base) {
-    return checkpoint.length ? { mock: false, advisories: checkpoint, checkpointFeed } : null;
+  if (!touched.length) return base;
+  const advisories = (base?.advisories || []).filter(isCiscoAdvisory);
+  const feedUpdates = {};
+  for (const spec of SNAPSHOT_ADVISORIES) {
+    const currentItems = (base?.advisories || []).filter((item) => item?.source === spec.source);
+    if (!touched.includes(spec)) {
+      advisories.push(...currentItems);
+      continue;
+    }
+    const publishedItems = (published.advisories || []).filter((item) => item?.source === spec.source);
+    const publishedFeed = published[spec.feed];
+    const days = Number(publishedFeed?.retentionDays) > 0 ? Number(publishedFeed.retentionDays) : spec.days;
+    const kept = spec.retain(publishedItems, currentItems, { now: new Date(), retentionDays: days });
+    advisories.push(...kept);
+    const currentAt = Date.parse(base?.[spec.feed]?.lastSuccess || 0);
+    const publishedAt = Date.parse(publishedFeed?.lastSuccess || 0);
+    const feed = publishedAt > currentAt ? publishedFeed : (base?.[spec.feed] || publishedFeed || null);
+    feedUpdates[spec.feed] = feed ? { ...feed, shownCount: kept.length } : null;
   }
-  return {
-    ...base,
-    advisories: [...cisco, ...checkpoint],
-    checkpointFeed: checkpointFeed ? { ...checkpointFeed, shownCount: checkpoint.length } : null
-  };
+  if (!base) return advisories.length ? { mock: false, advisories, ...feedUpdates } : null;
+  return { ...base, advisories, ...feedUpdates };
 }
 
 async function readSnapshot() {
@@ -532,6 +579,10 @@ async function readSnapshot() {
   } catch {
     return null;
   }
+}
+
+function withNewerPublishedProviders(current, published, providerIds) {
+  return providerIds.reduce((status, providerId) => withNewerPublishedProvider(status, published, providerId), current);
 }
 
 function withNewerPublishedProvider(current, published, providerId) {

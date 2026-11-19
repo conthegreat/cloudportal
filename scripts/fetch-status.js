@@ -50,6 +50,16 @@ function materialView(document) {
       stale: document.checkpointFeed.stale,
       error: document.checkpointFeed.error,
       shownCount: document.checkpointFeed.shownCount
+    } : null,
+    citrixFeed: document.citrixFeed ? {
+      stale: document.citrixFeed.stale,
+      error: document.citrixFeed.error,
+      shownCount: document.citrixFeed.shownCount
+    } : null,
+    f5Feed: document.f5Feed ? {
+      stale: document.f5Feed.stale,
+      error: document.f5Feed.error,
+      shownCount: document.f5Feed.shownCount
     } : null
   };
 }

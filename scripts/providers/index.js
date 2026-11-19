@@ -4,6 +4,7 @@ import * as cisco from './cisco-umbrella.js';
 import * as cloudflare from './cloudflare.js';
 import * as gcp from './gcp.js';
 import * as govwifi from './govwifi.js';
+import * as nasstar from './nasstar.js';
 import * as oracle from './oracle.js';
 import * as syntura from './syntura.js';
 
@@ -15,5 +16,6 @@ export const PROVIDERS = [
   { id: 'ciscoUmbrella', name: 'Cisco Umbrella', run: cisco.retrieve },
   { id: 'cloudflare', name: 'Cloudflare', run: cloudflare.retrieve },
   { id: 'govwifi', name: 'GovWifi', run: govwifi.retrieve },
-  { id: 'syntura', name: 'Syntura, formerly hSo', run: syntura.retrieve }
+  { id: 'syntura', name: 'Syntura, formerly hSo', run: syntura.retrieve },
+  { id: 'nasstar', name: 'Nasstar', snapshotOnly: true, run: nasstar.retrieve }
 ];

@@ -64,7 +64,7 @@ export function retainCiscoAdvisories(incoming, previous, { now = new Date(), re
   const cutoff = now.getTime() - days * 864e5;
   const byId = new Map();
   for (const item of [...(previous || []), ...(incoming || [])]) {
-    if (!item?.id || !item.publishedAt || item.source === 'checkpoint') continue;
+    if (!item?.id || !item.publishedAt || (item.source && item.source !== 'cisco')) continue;
     const when = Date.parse(item.publishedAt);
     if (Number.isNaN(when) || when < cutoff) continue;
     byId.set(item.id, item);

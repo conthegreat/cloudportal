@@ -110,6 +110,15 @@
       "includeWhenUnconfigured": true,
       "statusPageUrl": "https://synturastatus.io/",
       "feedUrl": "https://api.synturastatus.io/data"
+    },
+    "nasstar": {
+      "enabled": true,
+      "allowedServices": [],
+      "allowedLocations": [],
+      "blockedLocations": [],
+      "includeWhenUnconfigured": true,
+      "statusPageUrl": "http://status.nasstar.com/",
+      "feedUrl": "https://www.eclipse.net.uk/index.cfm?id=statusupdate&relocate=1"
     }
   },
   "advisories": {
@@ -124,6 +133,18 @@
       "retentionDays": 30,
       "statusPageUrl": "https://support.checkpoint.com/security-advisories",
       "feedUrl": "https://iapi-services-ucs.checkpoint.com/public/api/support-center-mms/api/securityAdvisories/getAllActive"
+    },
+    "citrix": {
+      "enabled": true,
+      "retentionDays": 7,
+      "statusPageUrl": "https://support.citrix.com/support-home/topic-article-list?trendingCategory=20&trendingTopicName=Security%20Bulletin",
+      "feedUrl": "https://services.nvd.nist.gov/rest/json/cves/2.0"
+    },
+    "f5": {
+      "enabled": true,
+      "retentionDays": 7,
+      "statusPageUrl": "https://my.f5.com/manage/s/global-search/%40uri#f-f5_document_type=Security%20Advisory&aq=%40f5_archived",
+      "feedUrl": "https://services.nvd.nist.gov/rest/json/cves/2.0"
     }
   }
 }
