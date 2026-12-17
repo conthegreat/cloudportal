@@ -146,5 +146,20 @@
       "statusPageUrl": "https://my.f5.com/manage/s/global-search/%40uri#f-f5_document_type=Security%20Advisory&aq=%40f5_archived",
       "feedUrl": "https://services.nvd.nist.gov/rest/json/cves/2.0"
     }
+  },
+  "builds": {
+    "enabled": true,
+    "ciscoAsav": {
+      "name": "Cisco Secure Firewall ASA Virtual",
+      "train": "9.24",
+      "releaseNotesUrl": "https://www.cisco.com/c/en/us/td/docs/security/asa/asa924/release/notes/asarn924.html",
+      "feedUrl": "https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml"
+    },
+    "checkpoint19100": {
+      "name": "Check Point Quantum Force 19100",
+      "release": "R82.20",
+      "downloadsUrl": "https://sc1.checkpoint.com/documents/Jumbo_HFA/R82.20/Jumbo/Jumbo_Maintrain/R82.20/Downloads.html",
+      "issuesUrl": "https://sc1.checkpoint.com/documents/Jumbo_HFA/R82.20/Jumbo/Jumbo_Maintrain/R82.20/All_Resolved_Issues.html"
+    }
   }
 }

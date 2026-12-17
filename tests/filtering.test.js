@@ -18,6 +18,13 @@ import { classifyCheckpointAdvisory, retainCheckpointAdvisories } from '../scrip
 import { bundleCitrixAdvisories, classifyCitrixAdvisory, isNetScalerAdcOrGateway, retainCitrixAdvisories, retrieveCitrixAdvisories } from '../scripts/advisories/citrix.js';
 import { classifyF5Advisory, isBigIpLoadBalancer, retainF5Advisories } from '../scripts/advisories/f5.js';
 import { collectStatus } from '../scripts/collect.js';
+import {
+  parseAsaFirstFixed,
+  parseCheckpointTakeCves,
+  parseCheckpointTakes,
+  parseCoverageAdvisory,
+  parseRecommendedAsaRelease
+} from '../scripts/builds/recommended.js';
 import { classifyGovWifiEvent } from '../scripts/providers/govwifi.js';
 import { classifyOracleHealthReport, classifyOracleRssItem } from '../scripts/providers/oracle.js';
 import { restorePublishedProviders } from '../scripts/lib/published-provider.js';
@@ -1296,4 +1303,84 @@ test('a browser refresh keeps the published Nasstar card when the collector drop
   assert.equal(status.providers.nasstar.stale, false);
   assert.equal(status.providers.nasstar.error, null);
   assert.equal(status.events.some((event) => event.id === 'nasstar-CS00418599' && event.included), true);
+});
+
+test('recommended builds come from the vendor pages and a browser refresh keeps them', async () => {
+  assert.equal(parseRecommendedAsaRelease('<p><strong>9.24.10</strong> (recommended)</p><p><strong>9.24.15</strong> (recommended)</p>', '9.24'), '9.24.15');
+  assert.equal(parseAsaFirstFixed('<table><tr><th>Cisco Secure Firewall ASA Software Release</th><th>First Fixed Release</th></tr><tr><td>9.22</td><td>9.22.3.50</td></tr><tr><td>9.24</td><td>9.24.10.3</td></tr></table>', '9.24'), '9.24.10.3');
+  assert.equal(parseCoverageAdvisory('For the most complete fix coverage, see <a href="https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-example#fs">the advisory</a>.'), 'https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-example');
+  assert.deepEqual(parseCheckpointTakes('Take 17 - Initial Adoption Take 14 - Wide Adoption'), [
+    { take: 17, adoption: 'Initial Adoption' },
+    { take: 14, adoption: 'Wide Adoption' }
+  ]);
+  assert.deepEqual(parseCheckpointTakeCves('<h2>Take 17</h2><p>Resolved CVE-2026-43499</p><h2>Take 14</h2><p>Resolved CVE-2026-109618</p>'), [
+    { take: 17, cves: ['CVE-2026-43499'] },
+    { take: 14, cves: ['CVE-2026-109618'] }
+  ]);
+
+  const calls = [];
+  const http = {
+    async text(url) {
+      calls.push(url);
+      if (url.includes('asarn924')) return '<p><strong>9.24.15</strong> (recommended)</p><p>9.24.10 (recommended)</p>';
+      if (url.endsWith('.xml')) {
+        return `<?xml version="1.0"?><rss><channel>
+          <item><title>Adaptive Security Appliance VPN Web Server Remote Code Execution</title><link>https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-rce</link><pubDate>Wed, 16 Dec 2026 16:00:00 GMT</pubDate></item>
+          <item><title>Adaptive Security Appliance SSL VPN Vulnerabilities</title><link>https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-ssl</link><pubDate>Wed, 16 Dec 2026 16:00:00 GMT</pubDate></item>
+        </channel></rss>`;
+      }
+      if (url.endsWith('cisco-sa-rce')) return '<p>CVE-2026-131524</p><p>For the most complete fix coverage, see <a href="https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-ssl#fs">SSL VPN</a>.</p>';
+      if (url.endsWith('cisco-sa-ssl')) return '<p>CVE-2026-131525 CVE-2026-131529</p><table><tr><th>Cisco Secure Firewall ASA Software Release</th><th>First Fixed Release</th></tr><tr><td>9.24</td><td>9.24.10.3</td></tr></table>';
+      if (url.endsWith('Downloads.html')) return 'Take 17 - Initial Adoption Take 14 - Wide Adoption';
+      if (url.endsWith('All_Resolved_Issues.html')) return '<h2>Take 17</h2><p>Resolved CVE-2026-43499 and CVE-2026-146477</p><h2>Take 14</h2><p>Resolved CVE-2026-109618</p>';
+      throw new Error(`unexpected ${url}`);
+    }
+  };
+  const status = await collectStatus({
+    config: {
+      ...config,
+      providers: {},
+      advisories: {
+        cisco: { enabled: false },
+        checkpoint: { enabled: false },
+        citrix: { enabled: false },
+        f5: { enabled: false }
+      }
+    },
+    now: new Date('2026-12-17T12:00:00.000Z'),
+    http,
+    readBuilds: true,
+    readCheckpoint: false,
+    readCitrix: false,
+    readF5: false,
+    log: () => {}
+  });
+  assert.equal(status.builds[0].id, 'cisco-asav');
+  assert.equal(status.builds[0].recommended, '9.24.15');
+  assert.equal(status.builds[0].clearFrom, '9.24.10.3');
+  assert.equal(status.builds[0].url, 'https://sec.cloudapps.cisco.com/security/center/softwarechecker.x?platformCode=277511&productSelected=ASA&selectedMethod=A&captchaPage=true&versionNamesSelected=9.24.10&advisoryType=0#~onStep3');
+  assert.match(status.builds[0].note, /CVE-2026-131524/);
+  assert.match(status.builds[0].note, /CVE-2026-131525/);
+  assert.equal(status.builds[1].recommended, 'R82.20 Take 17');
+  assert.equal(status.builds[1].clearFrom, 'Take 17');
+  assert.equal(status.builds[1].note, '');
+  assert.equal(status.buildsFeed.stale, false);
+
+  let browserCalls = 0;
+  const kept = await collectStatus({
+    inBrowser: true,
+    config: {
+      ...config,
+      providers: {},
+      advisories: { cisco: { enabled: false }, checkpoint: { enabled: false }, citrix: { enabled: false }, f5: { enabled: false } }
+    },
+    previous: status,
+    now: new Date('2026-12-17T12:05:00.000Z'),
+    http: { async text() { browserCalls += 1; throw new Error('browser must not read build pages'); } },
+    log: () => {}
+  });
+  assert.equal(browserCalls, 0);
+  assert.equal(kept.builds[0].clearFrom, '9.24.10.3');
+  assert.equal(kept.builds[1].recommended, 'R82.20 Take 17');
+  assert.equal(calls.length > 0, true);
 });

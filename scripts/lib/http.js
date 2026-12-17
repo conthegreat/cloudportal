@@ -8,7 +8,7 @@ export function createHttp() {
           Accept: 'application/json, application/xml, text/xml, application/atom+xml, */*',
           ...headers
         };
-        if (typeof window === 'undefined') requestHeaders['User-Agent'] = 'Cloud-Status/1.0';
+        if (typeof window === 'undefined' && !requestHeaders['User-Agent']) requestHeaders['User-Agent'] = 'Cloud-Status/1.0';
         const request = {
           signal: controller.signal,
           redirect: 'follow',

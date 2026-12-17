@@ -63,6 +63,7 @@ const els = {
   citrixAdvisoryNote: document.querySelector('#citrix-advisory-note'),
   f5Advisories: document.querySelector('#f5-advisories'),
   f5AdvisoryNote: document.querySelector('#f5-advisory-note'),
+  builds: document.querySelector('#build-cards'),
   incidents: document.querySelector('#incidents'),
   maintenance: document.querySelector('#maintenance'),
   resolved: document.querySelector('#resolved'),
@@ -188,6 +189,42 @@ function renderAdvisoryGroup(container, note, items, zone, days, feed, mock) {
   }
   if (state.freshness === 'pending') return;
   container.append(h('p', { class: 'empty', text: feed?.stale ? 'Temporarily unavailable.' : 'None in this period.' }));
+}
+
+function versionValue(version, detail) {
+  const children = [document.createTextNode(version || 'Unknown')];
+  if (detail) children.push(h('span', { text: detail }));
+  return h('dd', {}, children);
+}
+
+function buildCard(build) {
+  return h('article', { class: 'card build-card' }, [
+    h('div', { class: 'card-top' }, [
+      h('h3', { text: build.name })
+    ]),
+    h('dl', { class: 'version-pair' }, [
+      h('div', {}, [h('dt', { text: 'Recommended' }), versionValue(build.recommended, build.recommendedDetail)]),
+      h('div', {}, [h('dt', { text: 'CVEs clear from' }), versionValue(build.clearFrom, '')])
+    ]),
+    build.note ? h('p', { class: 'meta', text: build.note }) : null,
+    build.url ? h('p', { class: 'meta' }, [externalLink(build.url, build.linkLabel || 'Vendor page')]) : null
+  ]);
+}
+
+function renderBuilds(status) {
+  if (!els.builds) return;
+  clear(els.builds);
+  const builds = Array.isArray(status.builds) ? status.builds : [];
+  if (builds.length > 0) {
+    for (const build of builds) els.builds.append(buildCard(build));
+    return;
+  }
+  if (status.mock) {
+    els.builds.append(h('p', { class: 'empty', text: 'None in this preview.' }));
+    return;
+  }
+  if (state.freshness === 'pending') return;
+  els.builds.append(h('p', { class: 'empty', text: status.buildsFeed?.stale ? 'Temporarily unavailable.' : 'No build data yet.' }));
 }
 
 function renderAdvisories(status, zone) {
@@ -375,6 +412,7 @@ function render(status) {
   clear(els.cards);
   for (const meta of providers) els.cards.append(providerCard(meta, events, zone));
   renderAdvisories(status, zone);
+  renderBuilds(status);
   const current = sortIncidents(events.filter(isCurrentIncident));
   const maintenance = sortMaintenance(events.filter(isVisibleMaintenance));
   const resolved = sortIncidents(events.filter((event) => event.included && event.eventType === 'incident' && event.status === 'resolved'));

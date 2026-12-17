@@ -7,7 +7,7 @@
   <meta name="description" content="Current incidents, degradation and planned maintenance for the configured cloud and network services.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://azure.status.microsoft https://status.cloud.google.com https://status.aws.amazon.com https://ocistatus.oraclecloud.com https://www.cloudflarestatus.com https://status.umbrella.cisco.com https://status.wifi.service.gov.uk https://api.synturastatus.io https://sec.cloudapps.cisco.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/styles.css?v=5">
+  <link rel="stylesheet" href="assets/styles.css?v=8">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -64,6 +64,10 @@
         </section>
       </section>
     </div>
+    <section aria-labelledby="builds-heading">
+      <h2 id="builds-heading">Recommended builds</h2>
+      <div id="build-cards" class="build-grid"></div>
+    </section>
     <section aria-labelledby="incidents-heading">
       <h2 id="incidents-heading">Current incidents</h2>
       <div id="incidents" class="event-list"></div>
@@ -93,6 +97,6 @@
   <noscript>
     <p>This dashboard needs JavaScript to read the status file. You can still open the provider status pages: <a href="https://azure.status.microsoft/en-gb/status">Azure</a>, <a href="https://status.cloud.google.com/">Google Cloud</a>, <a href="https://health.aws.amazon.com/health/status">AWS</a>, <a href="https://status.umbrella.cisco.com/">Cisco Umbrella</a>, <a href="https://www.cloudflarestatus.com/">Cloudflare</a>, <a href="https://ocistatus.oraclecloud.com/">Oracle Cloud</a>, <a href="https://status.wifi.service.gov.uk/">GovWifi</a>, <a href="https://synturastatus.io/">Syntura</a> and <a href="http://status.nasstar.com/">Nasstar</a>.</p>
   </noscript>
-  <script type="module" src="assets/app.js?v=19"></script>
+  <script type="module" src="assets/app.js?v=20"></script>
 </body>
 </html>

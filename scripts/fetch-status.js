@@ -60,7 +60,13 @@ function materialView(document) {
       stale: document.f5Feed.stale,
       error: document.f5Feed.error,
       shownCount: document.f5Feed.shownCount
-    } : null
+    } : null,
+    builds: (document.builds || []).map((item) => ({
+      id: item.id,
+      recommended: item.recommended,
+      clearFrom: item.clearFrom,
+      note: item.note
+    }))
   };
 }
 
@@ -75,7 +81,8 @@ async function collect(config) {
     config,
     previous: previous && previous.mock !== true ? previous : null,
     env: process.env,
-    log: (line) => console.log(line)
+    log: (line) => console.log(line),
+    readBuilds: true
   });
 }
 

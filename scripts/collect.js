@@ -3,6 +3,7 @@ import { CISCO_ADVISORY_FEED, CISCO_ADVISORY_PAGE, retainCiscoAdvisories, retrie
 import { CITRIX_ADVISORY_PAGE, retainCitrixAdvisories, retrieveCitrixAdvisories } from './advisories/citrix.js';
 import { F5_ADVISORY_PAGE, retainF5Advisories, retrieveF5Advisories } from './advisories/f5.js';
 import { NVD_CVE_FEED } from './advisories/nvd.js';
+import { retrieveRecommendedBuilds } from './builds/recommended.js';
 import { decideInclusion } from './filter.js';
 import { createHttp } from './lib/http.js';
 import { publicError } from './lib/text.js';
@@ -115,6 +116,7 @@ export async function collectStatus({
   readCheckpoint,
   readCitrix,
   readF5,
+  readBuilds,
   inBrowser
 } = {}) {
   const usablePrevious = previous && previous.mock !== true ? previous : null;
@@ -318,11 +320,48 @@ export async function collectStatus({
     events.push(...item.events);
   }
   events.sort((left, right) => String(left.id).localeCompare(String(right.id)));
-  const [advisoryResult, checkpointResult, citrixResult, f5Result] = await Promise.all([
+  const buildsTask = (async () => {
+    const previousBuilds = Array.isArray(usablePrevious?.builds) ? usablePrevious.builds : [];
+    const previousFeed = usablePrevious?.buildsFeed || null;
+    const enabled = config.builds?.enabled !== false && config.builds;
+    if (!enabled || readBuilds !== true) {
+      return { builds: previousBuilds, feed: previousFeed };
+    }
+    try {
+      const result = await retrieveRecommendedBuilds({ http, config });
+      return {
+        builds: result.builds,
+        feed: {
+          sourceLabel: 'Vendor recommended builds',
+          lastSuccess: now.toISOString(),
+          stale: false,
+          error: null,
+          hasCache: result.builds.length > 0,
+          shownCount: result.builds.length
+        }
+      };
+    } catch (error) {
+      const message = publicError(error);
+      log(`[builds] retrieval failed: ${message}`);
+      return {
+        builds: previousBuilds,
+        feed: {
+          sourceLabel: previousFeed?.sourceLabel || 'Vendor recommended builds',
+          lastSuccess: previousFeed?.lastSuccess || null,
+          stale: true,
+          error: message,
+          hasCache: previousBuilds.length > 0,
+          shownCount: previousBuilds.length
+        }
+      };
+    }
+  })();
+  const [advisoryResult, checkpointResult, citrixResult, f5Result, buildsResult] = await Promise.all([
     advisoryTask,
     checkpointTask,
     citrixTask,
-    f5Task
+    f5Task,
+    buildsTask
   ]);
   const advisories = [
     ...(advisoryResult?.advisories || []),
@@ -347,6 +386,8 @@ export async function collectStatus({
     advisoryFeed: advisoryResult?.feed || null,
     checkpointFeed: checkpointResult?.feed || null,
     citrixFeed: citrixResult?.feed || null,
-    f5Feed: f5Result?.feed || null
+    f5Feed: f5Result?.feed || null,
+    builds: buildsResult?.builds || [],
+    buildsFeed: buildsResult?.feed || null
   };
 }
