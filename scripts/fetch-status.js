@@ -9,6 +9,7 @@ import { buildMockDocument } from './mock-data.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const configPath = path.join(root, 'config', 'providers.json');
 const statusPath = path.join(root, 'data', 'status.json');
+const buildsFallbackPath = path.join(root, 'data', 'recommended-builds.json');
 const mockPath = path.join(root, 'data', 'mock-status.json');
 
 function readJson(file) {
@@ -75,11 +76,21 @@ function writeJson(file, document) {
   fs.writeFileSync(file, `${JSON.stringify(document, null, 2)}\n`);
 }
 
-async function collect(config) {
+function previousDocument() {
   const previous = readJson(statusPath);
+  if (!previous || previous.mock === true) return null;
+  if (Array.isArray(previous.builds) && previous.builds.length > 0) return previous;
+  // www.cisco.com often answers 403 from the GitHub runner. The file is only
+  // used when the saved snapshot has no builds, and a successful read replaces it.
+  const fallback = readJson(buildsFallbackPath);
+  if (!Array.isArray(fallback?.builds) || fallback.builds.length === 0) return previous;
+  return { ...previous, builds: fallback.builds };
+}
+
+async function collect(config) {
   return collectStatus({
     config,
-    previous: previous && previous.mock !== true ? previous : null,
+    previous: previousDocument(),
     env: process.env,
     log: (line) => console.log(line),
     readBuilds: true

@@ -23,7 +23,8 @@ import {
   parseCheckpointTakeCves,
   parseCheckpointTakes,
   parseCoverageAdvisory,
-  parseRecommendedAsaRelease
+  parseRecommendedAsaRelease,
+  retrieveRecommendedBuilds
 } from '../scripts/builds/recommended.js';
 import { classifyGovWifiEvent } from '../scripts/providers/govwifi.js';
 import { classifyOracleHealthReport, classifyOracleRssItem } from '../scripts/providers/oracle.js';
@@ -1383,4 +1384,45 @@ test('recommended builds come from the vendor pages and a browser refresh keeps 
   assert.equal(kept.builds[0].clearFrom, '9.24.10.3');
   assert.equal(kept.builds[1].recommended, 'R82.20 Take 17');
   assert.equal(calls.length > 0, true);
+});
+
+test('a blocked Cisco release notes page still keeps Check Point', async () => {
+  const http = {
+    async text(url) {
+      if (url.includes('asarn924')) throw new Error('Cisco ASA release notes failed with HTTP 403');
+      if (url.endsWith('Downloads.html')) return 'Take 17 - Initial Adoption';
+      if (url.endsWith('All_Resolved_Issues.html')) return '<h2>Take 17</h2><p>Resolved CVE-2026-43499</p>';
+      if (url.endsWith('.xml')) return '<rss><channel></channel></rss>';
+      throw new Error(`unexpected ${url}`);
+    }
+  };
+  const blocked = await retrieveRecommendedBuilds({
+    http,
+    config: { builds: { ciscoAsav: { train: '9.24' }, checkpoint19100: { release: 'R82.20' } } }
+  });
+  assert.equal(blocked.builds.length, 1);
+  assert.equal(blocked.builds[0].id, 'checkpoint-19100');
+  assert.equal(blocked.builds[0].recommended, 'R82.20 Take 17');
+  assert.match(blocked.warnings[0], /HTTP 403/);
+
+  const kept = await collectStatus({
+    config: {
+      ...config,
+      providers: {},
+      advisories: { cisco: { enabled: false }, checkpoint: { enabled: false }, citrix: { enabled: false }, f5: { enabled: false } }
+    },
+    now: new Date('2026-12-17T12:00:00.000Z'),
+    http,
+    readBuilds: true,
+    readCheckpoint: false,
+    readCitrix: false,
+    readF5: false,
+    previous: {
+      builds: [{ id: 'cisco-asav', name: 'Cisco Secure Firewall ASA Virtual', recommended: '9.24.15', clearFrom: '9.24.10.3', note: '' }]
+    },
+    log: () => {}
+  });
+  assert.equal(kept.builds[0].recommended, '9.24.15');
+  assert.equal(kept.builds[1].recommended, 'R82.20 Take 17');
+  assert.equal(kept.buildsFeed.stale, false);
 });

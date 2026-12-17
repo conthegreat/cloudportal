@@ -1,0 +1,24 @@
+{
+  "builds": [
+    {
+      "id": "cisco-asav",
+      "name": "Cisco Secure Firewall ASA Virtual",
+      "recommended": "9.24.15",
+      "recommendedDetail": "",
+      "clearFrom": "9.24.10.3",
+      "note": "CVE-2026-131524 · CVE-2026-131525 · CVE-2026-131526 · CVE-2026-131527 · CVE-2026-131529",
+      "linkLabel": "9.24 first fixed 9.24.10.3",
+      "url": "https://sec.cloudapps.cisco.com/security/center/softwarechecker.x?platformCode=277511&productSelected=ASA&selectedMethod=A&captchaPage=true&versionNamesSelected=9.24.10&advisoryType=0#~onStep3"
+    },
+    {
+      "id": "checkpoint-19100",
+      "name": "Check Point Quantum Force 19100",
+      "recommended": "R82.20 Take 17",
+      "recommendedDetail": "Jumbo Hotfix Accumulator",
+      "clearFrom": "Take 17",
+      "note": "",
+      "linkLabel": "R82.20 Jumbo Take 17",
+      "url": "https://sc1.checkpoint.com/documents/Jumbo_HFA/R82.20/Jumbo/Jumbo_Maintrain/R82.20/Downloads.html"
+    }
+  ]
+}

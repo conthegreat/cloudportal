@@ -329,15 +329,35 @@ export async function collectStatus({
     }
     try {
       const result = await retrieveRecommendedBuilds({ http, config });
+      const warnings = [...(result.warnings || [])];
+      const fresh = new Map(result.builds.map((item) => [item.id, item]));
+      const builds = [];
+      const seen = new Set();
+      for (const previous of previousBuilds) {
+        if (!previous?.id || seen.has(previous.id)) continue;
+        seen.add(previous.id);
+        const next = fresh.get(previous.id);
+        if (next) builds.push(next);
+        else {
+          builds.push(previous);
+          warnings.push(`Kept the previous ${previous.name || previous.id} build`);
+        }
+      }
+      for (const item of result.builds) {
+        if (!item?.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        builds.push(item);
+      }
+      for (const warning of warnings) log(`[builds] ${warning}`);
       return {
-        builds: result.builds,
+        builds,
         feed: {
           sourceLabel: 'Vendor recommended builds',
           lastSuccess: now.toISOString(),
           stale: false,
-          error: null,
-          hasCache: result.builds.length > 0,
-          shownCount: result.builds.length
+          error: warnings.length ? warnings.join(' ') : null,
+          hasCache: builds.length > 0,
+          shownCount: builds.length
         }
       };
     } catch (error) {

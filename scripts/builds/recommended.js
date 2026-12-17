@@ -152,6 +152,16 @@ function asaAdvisories(xml) {
     .slice(0, MAX_ASA_ADVISORIES);
 }
 
+const BROWSER_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-GB,en;q=0.9'
+};
+
+function rejectedMessage(result, fallback) {
+  return result.reason?.message || fallback;
+}
+
 export async function retrieveRecommendedBuilds({ http, config = {} } = {}) {
   const section = config.builds || {};
   if (section.enabled === false) return { builds: [] };
@@ -163,29 +173,47 @@ export async function retrieveRecommendedBuilds({ http, config = {} } = {}) {
   const feedUrl = cisco.feedUrl || CISCO_ASAV_ADVISORY_FEED;
   const downloadsUrl = checkpoint.downloadsUrl || CHECKPOINT_19100_DOWNLOADS;
   const issuesUrl = checkpoint.issuesUrl || CHECKPOINT_19100_ISSUES;
-  const browserHeaders = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' };
-  const [releaseNotesHtml, feedXml, downloadsHtml, issuesHtml] = await Promise.all([
-    http.text(releaseNotesUrl, { label: 'Cisco ASA release notes', headers: browserHeaders }),
+  const [notes, feed, downloads, issues] = await Promise.allSettled([
+    http.text(releaseNotesUrl, { label: 'Cisco ASA release notes', headers: BROWSER_HEADERS }),
     http.text(feedUrl, { label: 'Cisco advisory feed' }),
     http.text(downloadsUrl, { label: 'Check Point R82.20 Jumbo downloads' }),
     http.text(issuesUrl, { label: 'Check Point R82.20 Jumbo issues' })
   ]);
-  const listed = asaAdvisories(feedXml);
-  const advisories = [];
-  for (const item of listed) {
-    const url = safeHttpUrl(String(item.link || item.guid || '').split('?')[0]);
-    if (!url) continue;
-    const html = await http.text(url, { label: 'Cisco ASA advisory' });
-    advisories.push({ url, html });
+  const warnings = [];
+  let ciscoCard = null;
+  if (notes.status === 'fulfilled' && feed.status === 'fulfilled') {
+    try {
+      const advisories = [];
+      for (const item of asaAdvisories(feed.value)) {
+        const url = safeHttpUrl(String(item.link || item.guid || '').split('?')[0]);
+        if (!url) continue;
+        const html = await http.text(url, { label: 'Cisco ASA advisory' });
+        advisories.push({ url, html });
+      }
+      ciscoCard = ciscoBuild({ name: cisco.name, train, releaseNotesHtml: notes.value, advisories });
+      if (!ciscoCard) warnings.push('Cisco ASA pages did not include a recommended build');
+    } catch (error) {
+      warnings.push(error?.message || 'Cisco ASA advisory read failed');
+    }
+  } else {
+    const reason = notes.status === 'rejected' ? notes : feed;
+    warnings.push(rejectedMessage(reason, 'Cisco ASA pages could not be read'));
   }
-  const ciscoCard = ciscoBuild({ name: cisco.name, train, releaseNotesHtml, advisories });
-  const checkpointCard = checkpointBuild({
-    name: checkpoint.name,
-    release,
-    downloadsHtml,
-    issuesHtml,
-    downloadsUrl
-  });
-  if (!ciscoCard || !checkpointCard) throw new Error('Recommended build pages did not include a version');
-  return { builds: [ciscoCard, checkpointCard] };
+  let checkpointCard = null;
+  if (downloads.status === 'fulfilled' && issues.status === 'fulfilled') {
+    checkpointCard = checkpointBuild({
+      name: checkpoint.name,
+      release,
+      downloadsHtml: downloads.value,
+      issuesHtml: issues.value,
+      downloadsUrl
+    });
+    if (!checkpointCard) warnings.push('Check Point pages did not include a recommended build');
+  } else {
+    const reason = downloads.status === 'rejected' ? downloads : issues;
+    warnings.push(rejectedMessage(reason, 'Check Point pages could not be read'));
+  }
+  const builds = [ciscoCard, checkpointCard].filter(Boolean);
+  if (!builds.length) throw new Error(warnings[0] || 'Recommended build pages did not include a version');
+  return { builds, warnings };
 }
