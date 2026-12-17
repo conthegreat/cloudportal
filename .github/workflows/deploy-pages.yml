@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment_last.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
@@ -38,6 +38,29 @@ jobs:
         with:
           path: _site
 
+      # deploy-pages lists the artifact once. The list is sometimes empty
+      # immediately after the upload. Retry the deploy only. A second
+      # upload makes the lookup fail because two artifacts share the name.
       - name: Deploy
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Wait before retrying the deploy
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 10
+
+      - name: Deploy again
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Wait before the last deploy attempt
+        if: steps.deployment_retry.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy once more
+        id: deployment_last
+        if: steps.deployment_retry.outcome == 'failure'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
